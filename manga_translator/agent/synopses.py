@@ -77,13 +77,14 @@ def page_notes(chapter_work_dir: str) -> Dict[str, str]:
 def chapter_text(entries: Sequence[Dict[str, Any]], notes: Optional[Dict[str, str]] = None) -> str:
     """The chapter page by page for its synopsis, cut at ``CHAPTER_TEXT_CHARS``."""
     notes = notes or {}
-    lines: List[str] = []
-    page = None
+    by_page: Dict[str, List[Dict[str, Any]]] = {}
     for e in entries:
-        if e.get("page") != page:
-            page = e.get("page")
-            lines.append(f"Page {page}" + (f" (what happens: {notes[page]})" if notes.get(page) else "") + ":")
-        lines.append(f"- {e.get('source') or ''} → {e.get('translation') or ''}")
+        by_page.setdefault(str(e.get("page")), []).append(e)
+    lines: List[str] = []
+    # a page without text has only its note (review 2026-11-30 B2)
+    for page in sorted(set(by_page) | set(notes), key=chapter_order):
+        lines.append(f"Page {page}" + (f" (what happens: {notes[page]})" if notes.get(page) else "") + ":")
+        lines += [f"- {e.get('source') or ''} → {e.get('translation') or ''}" for e in by_page.get(page, [])]
     text = "\n".join(lines)
     if len(text) > CHAPTER_TEXT_CHARS:
         text = text[:CHAPTER_TEXT_CHARS].rsplit("\n", 1)[0] + "\n(the rest of the chapter is left out)"

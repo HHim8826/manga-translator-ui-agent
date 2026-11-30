@@ -7,6 +7,7 @@ pages; the proofreader searches the earlier chapters too; and the chapters trans
 import asyncio
 import json
 import os
+import types
 
 from manga_translator.agent import runner as runner_module
 from manga_translator.agent import synopses as synopses_module
@@ -237,6 +238,24 @@ def test_each_page_leaves_a_note_for_the_later_pages(tmp_path, monkeypatch):
 
 
 # --- the proofreader -----------------------------------------------------------------------------
+def test_a_page_without_text_keeps_its_note():
+    """Review 2026-11-30 B2: a page with no text (a fight, a reveal) has only its note; the recap and the
+    chapter's synopsis left it out."""
+    fake = types.SimpleNamespace(session=types.SimpleNamespace(
+        past=[{"page": "001", "id": 1, "source": "a", "translation": "A"},
+              {"page": "003", "id": 1, "source": "c", "translation": "C"}],
+        page_notes={"001": "note one", "002": "X stabs Y without a word", "003": "note three", "009": "later"}))
+    fake._earlier_pages = lambda current: AgentRunner._earlier_pages(fake, current)
+    recap = AgentRunner.recap(fake, "004")
+    assert "Page 002, no text (what happens: X stabs Y without a word):\n" in recap
+    assert recap.index("Page 001 as translated") < recap.index("Page 002") < recap.index("Page 003 as translated")
+    assert "later" not in recap
+    entries = [{"page": "001", "source": "a", "translation": "A"}, {"page": "003", "source": "c", "translation": "C"}]
+    assert synopses_module.chapter_text(entries, fake.session.page_notes).split("\n") == [
+        "Page 001 (what happens: note one):", "- a → A", "Page 002 (what happens: X stabs Y without a word):",
+        "Page 003 (what happens: note three):", "- c → C", "Page 009 (what happens: later):"]
+
+
 def test_the_proofreader_gets_the_synopses_and_searches_the_earlier_chapters(tmp_path):
     works = tmp_path / "works"
     _plain_chapter(works, "第２７話", {"003": [("ショッピング！", "去逛街！")]})

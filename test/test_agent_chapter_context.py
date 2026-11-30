@@ -88,6 +88,14 @@ def test_the_work_memorys_chapters_count_wherever_they_are(tmp_path):
     assert [name for name, _ in earlier_chapters(work_dir, str(this), "work.yaml")] == ["第３３話"]
 
 
+def test_the_prompt_every_work_gets_names_no_works_joke(tmp_path):
+    """Review 2026-11-30 X3: one work's running joke (ショッピング for exploring ruins) was in the
+    prompt every work gets."""
+    from manga_translator.agent import runner as runner_module
+
+    assert "ショッピング" not in runner_module.SYSTEM_PROMPT and "running joke" in runner_module.SYSTEM_PROMPT
+
+
 def test_the_prompt_says_to_look_up_a_line_that_points_back(tmp_path):
     pages = [make_page(tmp_path, "001")]
     for whole in (False, True):
