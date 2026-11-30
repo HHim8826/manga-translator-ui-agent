@@ -479,7 +479,7 @@ class AgentsPage(QWidget):
         failed); and pages it could not put back at its end (``restore_failed``). The stop button
         stays on while the run is in one of the first stages."""
         stage = str(event.get("stage") or "")
-        self._agent_task = stage in ("start", "api_check", "preprocess", "revise", "redo")
+        self._agent_task = stage in ("start", "api_check", "preprocess", "revise", "redo", "synopses")
         if stage == "start":  # a new run: the last run's summary goes
             self._live_events = []
             self._live_batch = None
@@ -494,6 +494,7 @@ class AgentsPage(QWidget):
                  "preprocess": ("Agents Stage Preprocess", {"pages": event.get("pages", 0)}),
                  "revise": ("Agents Stage Revise", {"pages": event.get("pages", 0)}),
                  "redo": ("Agents Stage Redo", {"pages": event.get("pages", 0)}),
+                 "synopses": ("Agents Stage Synopses", {"done": event.get("done", 0), "total": event.get("total", 0)}),
                  "stopped": ("Agents Stage Stopped", {}),
                  "failed": ("Agents Stage Failed", {"error": event.get("error") or ""}),
                  "restore_failed": ("Agents Stage Restore Failed", {
@@ -927,6 +928,35 @@ class AgentsPage(QWidget):
                 characters=seeded.get("characters", 0), story=seeded.get("story", 0)),
                 self._t("Agent Result Separator").join(seeded.get("from") or []))
             self._paint(row, MUTED)
+        synopses = event.get("synopses")
+        if isinstance(synopses, dict):  # the earlier chapters and their synopses, written before the run:
+            # their requests are paid for too (review 2026-11-30 X1)
+            self._requests += int((synopses.get("usage") or {}).get("requests") or 0)
+            failed = [str(name) for name in synopses.get("failed") or []]
+            row = self._add_row(event, self._t("Agents Synopses"), self._synopses_text(synopses),
+                                self._t("Agent Result Separator").join(failed))
+            names = synopses.get("chapters")
+            if isinstance(names, list) and names:
+                row.setToolTip(3, self._t("Agent Result Separator").join(map(str, names)))
+            if not failed:
+                self._paint(row, MUTED)
+
+    def _synopses_text(self, info: dict) -> str:
+        """The earlier chapters found (a run log from before 2026-11-30 does not list them) and the
+        synopses written for them."""
+        parts = []
+        names = info.get("chapters")
+        if isinstance(names, list):
+            parts.append(self._t("Agents Synopses Chapters", count=len(names), first=names[0], last=names[-1])
+                         if names else self._t("Agents Synopses None"))
+        written = info.get("written") or []
+        if written:
+            usage = info.get("usage") or {}
+            tokens = int(usage.get("prompt_tokens") or 0) + int(usage.get("completion_tokens") or 0)
+            parts.append(self._t("Agents Synopses Written", count=len(written), tokens=f"{tokens:,}"))
+        if info.get("failed"):
+            parts.append(self._t("Agents Synopses Failed", count=len(info["failed"])))
+        return " · ".join(parts)
 
     def _reset(self) -> None:
         self._replay_reset = self._replaying

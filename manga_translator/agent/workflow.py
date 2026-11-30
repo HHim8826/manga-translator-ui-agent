@@ -375,9 +375,14 @@ async def _synopses(client, settings: AgentSettings, target_lang: str, folder: s
         return "", {}
     from . import synopses
 
+    chapter = os.path.basename(os.path.dirname(os.path.abspath(work_dir)))
+
+    def progress(done: int, total: int) -> None:  # until the run_start (review 2026-11-30 X1)
+        broadcast("workflow_stage", stage="synopses", chapter=chapter, done=done, total=total)
+
     try:
         return await synopses.update(client, settings, target_lang, folder, work_dir, prompt_name, log,
-                                     should_stop, prompt_path=prompt_path)
+                                     should_stop, prompt_path=prompt_path, on_progress=progress)
     except asyncio.CancelledError:
         raise
     except Exception as exc:

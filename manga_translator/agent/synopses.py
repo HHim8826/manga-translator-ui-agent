@@ -166,21 +166,27 @@ def prompt_text(known: Dict[str, dict], chapters: Sequence[Tuple[str, str]]) -> 
 async def update(client, settings, target_lang: str, work_dir: str, chapter_work_dir: str, prompt_name: str,
                  log: Callable[[str], None] = lambda _m: None,
                  should_stop: Callable[[], bool] = lambda: False,
-                 prompt_path: str = "") -> Tuple[str, Dict[str, Any]]:
+                 prompt_path: str = "",
+                 on_progress: Callable[[int, int], None] = lambda _done, _total: None) -> Tuple[str, Dict[str, Any]]:
     """Write the synopses the work's earlier chapters lack (or whose translations changed since), then
-    return (the text for the prompts, '' without earlier chapters; what was written, for the chapter's
-    run_start, {} when nothing was to write). A failed request is logged and that chapter goes without
-    a synopsis this time; a stop leaves the rest unwritten."""
+    return (the text for the prompts, '' without earlier chapters; for the chapter's run_start: the
+    earlier chapters found, oldest first, and what was written, if anything). A failed request is logged
+    and that chapter goes without a synopsis this time; a stop leaves the rest unwritten.
+    ``on_progress(done, total)`` while they are written: it can take minutes the first time, and the
+    AI Agent page showed nothing meanwhile (review 2026-11-30 X1)."""
     if not work_dir:
         return "", {}
     chapters = earlier_chapters(work_dir, chapter_work_dir, prompt_name, prompt_path)
     if not chapters:
-        return "", {}
+        log("[Agent] Earlier chapters of the work: none found (next to this chapter, or next to the work's "
+            "chapters, with folders named like this one)")
+        return "", {"chapters": []}
+    log(f"[Agent] Earlier chapters of the work: {len(chapters)} ({chapters[-1][0]} to {chapters[0][0]})")
     store = Synopses(work_dir)
     known = store.load()
     work_name = os.path.basename(chapter_work_dir)
     todo = []
-    info: Dict[str, Any] = {}
+    info: Dict[str, Any] = {"chapters": [name for name, _ in reversed(chapters)]}
     for name, folder in chapters:
         entries = chapter_translations(os.path.join(folder, work_name), name)
         if not entries:
@@ -199,8 +205,22 @@ async def update(client, settings, target_lang: str, work_dir: str, chapter_work
         totals = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "requests": 0}
         written: List[str] = []
         failed: List[str] = []
+        done = [0]
+
+        def report() -> None:
+            try:
+                on_progress(done[0], len(todo))
+            except Exception:
+                logger.debug("agent: synopsis progress not shown", exc_info=True)
 
         async def one(name: str, folder: str, fingerprint: str, text: str) -> None:
+            try:
+                await write(name, folder, fingerprint, text)
+            finally:
+                done[0] += 1
+                report()
+
+        async def write(name: str, folder: str, fingerprint: str, text: str) -> None:
             async with gate:
                 if should_stop():
                     failed.append(f"{name} (stopped)")
@@ -222,11 +242,12 @@ async def update(client, settings, target_lang: str, work_dir: str, chapter_work
             else:
                 failed.append(f"{name} (no synopsis in the reply)")
 
+        report()
         await asyncio.gather(*(one(*item) for item in todo))
         written.sort(key=chapter_order)
         log(f"[Agent] Chapter synopses: {len(written)} written, {totals['prompt_tokens']} prompt tokens "
             f"({totals['cached_tokens']} cached), {totals['completion_tokens']} completion"
             + (f"; not written: {', '.join(failed)}" if failed else ""))
-        info = {"written": written, "failed": failed, "usage": totals}
+        info.update(written=written, failed=failed, usage=totals)
         known = store.load()
     return prompt_text(known, chapters), info

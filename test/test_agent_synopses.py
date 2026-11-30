@@ -124,9 +124,13 @@ def _work(tmp_path):
 def test_each_earlier_chapter_gets_its_synopsis_once_and_again_when_it_changed(tmp_path):
     work_dir, this, ch40 = _work(tmp_path)
     client = SynopsisClient()
-    lines = []
-    text, info = asyncio.run(update(client, AgentSettings(), "CHT", work_dir, str(this), "work.yaml", lines.append))
+    lines, progress = [], []
+    text, info = asyncio.run(update(client, AgentSettings(), "CHT", work_dir, str(this), "work.yaml", lines.append,
+                                    on_progress=lambda done, total: progress.append((done, total))))
     assert info["written"] == ["第２７話", "第３３話", "第４０話"] and info["failed"] == []
+    assert info["chapters"] == ["第２７話", "第３３話", "第４０話"]
+    assert progress == [(0, 3), (1, 3), (2, 3), (3, 3)]  # review 2026-11-30 X1
+    assert "[Agent] Earlier chapters of the work: 3 (第２７話 to 第４０話)" in lines
     assert info["usage"]["requests"] == 3 and info["usage"]["prompt_tokens"] == 2700
     assert text.startswith("What happened in the work's earlier chapters, oldest first.")
     assert text.index("- 第２７話: 第２７話的摘要") < text.index("- 第３３話: 第３３話的摘要") < text.index("- 第４０話")
@@ -138,7 +142,8 @@ def test_each_earlier_chapter_gets_its_synopsis_once_and_again_when_it_changed(t
     assert os.path.exists(os.path.join(work_dir, "synopses.json"))
 
     again, info = asyncio.run(update(client, AgentSettings(), "CHT", work_dir, str(this), "work.yaml"))
-    assert again == text and info == {} and len(client.requests) == 3  # nothing changed: no request
+    assert again == text and len(client.requests) == 3  # nothing changed: no request
+    assert info == {"chapters": ["第２７話", "第３３話", "第４０話"]}
 
     page = ch40 / "json" / "002_translations.json"
     page.write_text(page.read_text(encoding="utf-8").replace("龍", "巨龍"), encoding="utf-8")  # the user's fix
@@ -249,6 +254,7 @@ def test_the_next_chapter_starts_with_the_synopsis_of_the_first(tmp_path):
     start = [e for e in read_events(os.path.join(store.runs_dir, sorted(os.listdir(store.runs_dir))[-1]))
              if e["type"] == "run_start"][0]
     assert start["synopses"]["written"] == ["chapter"] and start["synopses"]["usage"]["requests"] == 1
+    assert start["synopses"]["chapters"] == ["chapter"]
     if client.proof_requests:  # proofreading on: the second chapter's proofreader has them too
         assert "synopsis 1" in client.proof_requests[-1][1]["content"]
 

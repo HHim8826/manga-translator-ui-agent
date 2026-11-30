@@ -131,6 +131,35 @@ def test_the_work_memory_rows(app):  # noqa: F811
     assert rows[1].toolTip(4) == "dict/agent/x.memory"
 
 
+def test_the_synopses_show_while_written_and_count_their_requests(app):  # noqa: F811
+    """Review 2026-11-30 X1: the synopses are written before the chapter's run starts; the page showed
+    nothing meanwhile, and their requests were not counted."""
+    page = _page()
+    page.set_task_running(True)
+    page._handle_live({"type": "workflow_stage", "stage": "synopses", "chapter": "第35話", "done": 3, "total": 20})
+    assert page.status_label.text() == "Agents Stage Synopses done=3 total=20" and page._agent_task
+    page.set_task_running(False)
+    page.replay([
+        _start(synopses={"chapters": ["第27話", "第34話"], "written": ["第34話"], "failed": ["第33話 (x)"],
+                         "usage": {"requests": 2, "prompt_tokens": 9000, "completion_tokens": 300}}),
+        {"type": "run_end", "run": "r1", "done": 2, "total": 2, "totals": {"requests": 5}},
+    ])
+    rows = [page.timeline.topLevelItem(i) for i in range(page.timeline.topLevelItemCount())]
+    row = [r for r in rows if r.text(2) == "Agents Synopses"][0]
+    assert row.text(3) == ("Agents Synopses Chapters count=2 first=第27話 last=第34話 · "
+                           "Agents Synopses Written count=1 tokens=9,300 · Agents Synopses Failed count=1")
+    assert row.text(4) == "第33話 (x)" and row.toolTip(3) == "第27話Agent Result Separator第34話"
+    assert page._requests == 7
+
+    page.replay([_start(synopses={"chapters": []})])  # none found
+    rows = [page.timeline.topLevelItem(i) for i in range(page.timeline.topLevelItemCount())]
+    assert [r.text(3) for r in rows if r.text(2) == "Agents Synopses"] == ["Agents Synopses None"]
+    page.replay([_start(synopses={"written": ["第34話"], "failed": [], "usage": {"requests": 1}})])  # an older log
+    rows = [page.timeline.topLevelItem(i) for i in range(page.timeline.topLevelItemCount())]
+    assert [r.text(3) for r in rows if r.text(2) == "Agents Synopses"] == [
+        "Agents Synopses Written count=1 tokens=0"]
+
+
 def _tools(n, start=0, ok=True):
     events = []
     for i in range(start, start + n):
