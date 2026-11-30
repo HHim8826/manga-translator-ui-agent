@@ -157,7 +157,8 @@ def test_a_failed_synopsis_leaves_that_chapter_out(tmp_path):
                                     "work.yaml"))
     assert info["written"] == ["第２７話", "第４０話"]
     assert info["failed"] == ["第３３話 (ConnectionError: cut off)"]
-    assert "第２７話的摘要" in text and "第３３話" not in text
+    assert "第２７話的摘要" in text and "- 第３３話" not in text
+    assert text.endswith("Earlier chapters not summarized here: 第３３話.")  # named, for the search
     # the next chapter's start tries it again
     _text, info = asyncio.run(update(SynopsisClient(), AgentSettings(), "CHT", work_dir, str(this), "work.yaml"))
     assert info["written"] == ["第３３話"]
@@ -173,8 +174,32 @@ def test_the_nearest_synopses_are_shown_within_the_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(synopses_module, "SYNOPSES_CHARS", 100)
     text = prompt_text(known, chapters)
     assert "- 第44話" not in text and text.index("- 第45話") < text.index("- 第46話")
-    assert text.endswith("Older chapters, not summarized here: 第30話, 第44話.")
+    assert text.endswith("Earlier chapters not summarized here: 第30話, 第44話.")
     assert prompt_text({}, chapters) == ""
+
+
+def test_only_the_synopses_the_prompt_has_room_for_are_written(tmp_path, monkeypatch):
+    """Review 2026-11-30 P1: every earlier chapter got a synopsis, and the prompt showed the nearest 23."""
+    works = tmp_path / "works"
+    for n in range(1, 11):
+        _chapter(works, f"第{n}話", pages={"001": [(f"原文{n}", f"譯文{n}")]})
+    this = _chapter(works, "第11話")
+    work_dir = str(tmp_path / "work.memory")
+    monkeypatch.setattr(synopses_module, "SYNOPSES_CHARS", 3 * (synopses_module.SYNOPSIS_CHARS + 10))
+    client = SynopsisClient()
+    text, info = asyncio.run(update(client, AgentSettings(), "CHT", work_dir, str(this), "work.yaml"))
+    assert info["written"] == ["第8話", "第9話", "第10話"] and len(client.requests) == 3
+    assert info["chapters"] == [f"第{n}話" for n in range(1, 11)]
+    assert text.index("- 第8話: 第8話的摘要") < text.index("- 第10話")
+    assert text.endswith("Earlier chapters not summarized here: " + ", ".join(f"第{n}話" for n in range(1, 8)) + ".")
+
+    # the next chapter writes the one before it, and one older: the synopses written are short
+    (this / "json" / "001_translations.json").write_text(json.dumps(
+        {str(works / "第11話" / "001.jpg"): {"regions": [{"text": "原文11", "translation": "譯文11"}]}},
+        ensure_ascii=False), encoding="utf-8")
+    nxt = _chapter(works, "第12話")
+    _text, info = asyncio.run(update(client, AgentSettings(), "CHT", work_dir, str(nxt), "work.yaml"))
+    assert info["written"] == ["第7話", "第11話"] and len(client.requests) == 5
 
 
 def test_a_moved_chapter_keeps_its_synopsis(tmp_path):

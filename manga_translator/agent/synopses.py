@@ -137,18 +137,41 @@ async def write_synopsis(client, settings, target_lang: str, name: str, text: st
     return "", reply
 
 
+def _line(name: str, synopsis: str) -> str:
+    return f"- {name}: {synopsis}"
+
+
+def shown_count(known: Dict[str, dict], chapters: Sequence[Tuple[str, str]]) -> int:
+    """How many of ``chapters`` (nearest first) the prompt has room for, a chapter without a synopsis
+    yet counted at ``SYNOPSIS_CHARS``: only theirs are written. The older ones are only named in the
+    prompt; a 100-chapter work wrote 99 synopses to show 23 (review 2026-11-30 P1)."""
+    used = 0
+    for index, (name, folder) in enumerate(chapters):
+        entry = Synopses.find(known, name, folder)
+        synopsis = str(entry.get("synopsis") or "") if entry else ""
+        size = len(_line(name, synopsis)) if synopsis else len(_line(name, "")) + SYNOPSIS_CHARS
+        if index and used + size > SYNOPSES_CHARS:
+            return index
+        used += size + 1
+    return len(chapters)
+
+
 def prompt_text(known: Dict[str, dict], chapters: Sequence[Tuple[str, str]]) -> str:
     """The synopses of ``chapters`` (nearest first) for a prompt: the nearest within ``SYNOPSES_CHARS``,
-    printed oldest first; the older ones are named."""
+    printed oldest first; the older ones, and the ones without a synopsis, are named."""
     shown: List[str] = []
     left: List[str] = []
     used = 0
+    full = False
     for name, folder in chapters:
         entry = Synopses.find(known, name, folder)
-        if not entry or not entry.get("synopsis"):
+        synopsis = str(entry.get("synopsis") or "") if entry else ""
+        if not synopsis:
+            left.append(name)
             continue
-        line = f"- {name}: {entry['synopsis']}"
-        if left or (shown and used + len(line) > SYNOPSES_CHARS):
+        line = _line(name, synopsis)
+        if full or (shown and used + len(line) > SYNOPSES_CHARS):
+            full = True
             left.append(name)
             continue
         shown.append(line)
@@ -159,7 +182,7 @@ def prompt_text(known: Dict[str, dict], chapters: Sequence[Tuple[str, str]]) -> 
             "earlier may mean one of these; search_past_translations shows how it was translated there:\n"
             + "\n".join(reversed(shown)))
     if left:
-        text += "\nOlder chapters, not summarized here: " + ", ".join(sorted(left, key=chapter_order)) + "."
+        text += "\nEarlier chapters not summarized here: " + ", ".join(sorted(left, key=chapter_order)) + "."
     return text
 
 
@@ -187,7 +210,7 @@ async def update(client, settings, target_lang: str, work_dir: str, chapter_work
     work_name = os.path.basename(chapter_work_dir)
     todo = []
     info: Dict[str, Any] = {"chapters": [name for name, _ in reversed(chapters)]}
-    for name, folder in chapters:
+    for name, folder in chapters[:shown_count(known, chapters)]:
         entries = chapter_translations(os.path.join(folder, work_name), name)
         if not entries:
             continue
