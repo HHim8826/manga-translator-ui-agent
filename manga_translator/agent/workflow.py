@@ -45,7 +45,7 @@ from .store import AgentStore
 from .store import page_stem
 from .work_glossary import update_work_glossary
 from .work_memory import bootstrap, save_chapter, seed_chapter, work_memory_dir
-from .work_prompt import load_work_prompt, resolve_path
+from .work_prompt import load_work_prompt, prompt_info, resolve_path
 
 logger = logging.getLogger("manga_translator.agent")
 
@@ -337,11 +337,11 @@ def _work_memory(settings: AgentSettings, prompt_path: str, log) -> Tuple[str, s
     return folder, os.path.basename(resolved)
 
 
-def _seed_memory(folder: str, prompt_name: str, store: AgentStore, log) -> Optional[dict]:
+def _seed_memory(folder: str, prompt_name: str, store: AgentStore, log, prompt_path: str = "") -> Optional[dict]:
     """A chapter's first run starts with what the earlier chapters learned; a failure is logged."""
     chapter = os.path.basename(os.path.dirname(os.path.abspath(store.work_dir)))
     try:
-        earlier = bootstrap(folder, store.work_dir, prompt_name)
+        earlier = bootstrap(folder, store.work_dir, prompt_name, prompt_path)
         if earlier:
             log(f"[Agent] Work memory put together from {len(earlier)} earlier chapter(s): {', '.join(earlier)}")
         seeded = seed_chapter(store.memory(), folder, chapter, os.path.dirname(os.path.abspath(store.work_dir)))
@@ -356,17 +356,18 @@ def _seed_memory(folder: str, prompt_name: str, store: AgentStore, log) -> Optio
     return {**seeded, "from": earlier}
 
 
-def _earlier(work_memory: str, store: AgentStore, prompt_name: str):
+def _earlier(work_memory: str, store: AgentStore, prompt_name: str, prompt_path: str = ""):
     """The work's earlier chapters for search_past_translations, or None without the work."""
     if not (work_memory or prompt_name):
         return None
     from .work_memory import EarlierTranslations
 
-    return EarlierTranslations(work_memory, store.work_dir, prompt_name)
+    return EarlierTranslations(work_memory, store.work_dir, prompt_name, prompt_path)
 
 
 async def _synopses(client, settings: AgentSettings, target_lang: str, folder: str, work_dir: str,
-                    prompt_name: str, log, should_stop: Callable[[], bool]) -> Tuple[str, Dict[str, Any]]:
+                    prompt_name: str, log, should_stop: Callable[[], bool],
+                    prompt_path: str = "") -> Tuple[str, Dict[str, Any]]:
     """The synopses of the work's earlier chapters for the prompts (``synopses.py``), the missing ones
     written first: (text, what was written for run_start). Only with the work's memory (share_memory):
     they are kept in its folder. A failure leaves the chapter without them."""
@@ -376,7 +377,7 @@ async def _synopses(client, settings: AgentSettings, target_lang: str, folder: s
 
     try:
         return await synopses.update(client, settings, target_lang, folder, work_dir, prompt_name, log,
-                                     should_stop)
+                                     should_stop, prompt_path=prompt_path)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -746,7 +747,7 @@ async def _redo_chapter(pages: List[str], store: AgentStore, events: EventLog, c
                         target_lang: str, work_prompt, font_service, line_breaks: bool,
                         should_stop: Callable[[], bool], backend, guard: Optional[RunGuard], log,
                         run_info: Dict[str, Any], work_memory: str = "",
-                        prompt_name: str = "") -> Tuple[List[dict], set]:
+                        prompt_name: str = "", prompt_path: str = "") -> Tuple[List[dict], set]:
     """The steps an earlier run could not do on a chapter's pages (``redo.py``): the inpaint review of
     each page, then the proofreading, then the font check of the proofread pages. No translation:
     the pages keep their text, and the proofreader leaves the boxes the user changed in the editor.
@@ -765,11 +766,11 @@ async def _redo_chapter(pages: List[str], store: AgentStore, events: EventLog, c
     synopsis_text, written = "", {}
     if settings.proofread and any(stems[p] in pending.get(redo_steps.PROOFREAD, {}) for p in pages):
         synopsis_text, written = await _synopses(client, settings, target_lang, work_memory, store.work_dir,
-                                                 prompt_name, log, should_stop)
+                                                 prompt_name, log, should_stop, prompt_path)
     if written:
         run_info = {**run_info, "synopses": written}
     events.emit("run_start", pages=[os.path.basename(p) for p in pages], stems=[stems[p] for p in pages],
-                model=getattr(client, "model_label", ""),
+                model=getattr(client, "model_label", ""), work_prompt=prompt_info(work_prompt),
                 target_lang=target_lang, redo=redo_steps.summary(
                     {step: {k: v for k, v in pending.get(step, {}).items() if k in stems.values()}
                      for step in redo_steps.STEPS}), **run_info)
@@ -819,7 +820,8 @@ async def _redo_chapter(pages: List[str], store: AgentStore, events: EventLog, c
                     locked[stems[path]] = {rid for rid, r in doc.regions.items() if r.locked and not r.was_skipped}
             proofreader = Proofreader(settings, client, store, events, target_lang, store.memory(), work_prompt,
                                       should_stop, line_breaks=line_breaks, locked=locked,
-                                      synopses=synopsis_text, earlier=_earlier(work_memory, store, prompt_name))
+                                      synopses=synopsis_text,
+                                      earlier=_earlier(work_memory, store, prompt_name, prompt_path))
             result = await _proofread(proofreader, to_proofread, events, log)
             requests += proofreader.totals["requests"]
             ok = result.get("status") != "error"
@@ -994,6 +996,7 @@ async def run_agent_workflow(
             if work_prompt is not None:
                 log(f"[Agent] Work prompt: {work_prompt.name}, {len(work_prompt.terms)} glossary term(s)")
         work_memory, prompt_name = _work_memory(settings, prompt_path, log)
+        prompt_file = (resolve_path(prompt_path) or "") if prompt_name else ""
         font_service = fonts if font_task is None else await font_task
         render_backend = _render_backend(translator, config, font_service)
         breaks = line_break_rules(config)
@@ -1008,7 +1011,7 @@ async def run_agent_workflow(
         batch_id = f"b{uuid.uuid4().hex[:12]}"  # the chapters of this run, for the AI Agent page
         for work_dir, pages in group_by_chapter(paths):
             store = AgentStore(work_dir, settings.memory_dir)
-            seeded = _seed_memory(work_memory, prompt_name, store, log) if work_memory else None
+            seeded = _seed_memory(work_memory, prompt_name, store, log, prompt_file) if work_memory else None
             run_id = new_run_id()
             taken = {run for _, run in chapter_logs.values()}
             base, number = run_id, 1
@@ -1029,7 +1032,7 @@ async def run_agent_workflow(
                             pages, store, events, client, settings, target_lang, work_prompt, font_service,
                             bool(breaks), should_stop, inpaint_backend or PipelineInpaintBackend(translator, config),
                             guard, log, {"chapter": os.path.basename(os.path.dirname(work_dir)), "batch": batch_id},
-                            work_memory=work_memory, prompt_name=prompt_name)
+                            work_memory=work_memory, prompt_name=prompt_name, prompt_path=prompt_file)
                     except AgentStopped:  # the stop button, as in a run (review 2026-11-28 B9)
                         raise asyncio.CancelledError("Agent workflow stopped by user")
                     reviewed |= redone
@@ -1071,7 +1074,7 @@ async def run_agent_workflow(
 
                     # a stop meanwhile leaves the rest unwritten; the runner then stops as at any page
                     synopsis_text, written = await _synopses(client, settings, target_lang, work_memory, work_dir,
-                                                             prompt_name, log, should_stop)
+                                                             prompt_name, log, should_stop, prompt_file)
                     use_styles = work_prompt is not None and settings.choose_fonts and font_service is not None
                     styles_path = work_fonts_path(work_prompt.path) if use_styles else ""
                     runner = AgentRunner(settings, client, store, events, pages, target_lang, should_stop,
@@ -1084,7 +1087,8 @@ async def run_agent_workflow(
                                          preprocess_failed=preprocess_failed, revise=revise, revise_fonts=font_service,
                                          default_font=getattr(getattr(config, "render", None), "font_family", "") or "",
                                          render_backend=render_backend, work_memory=work_memory,
-                                         prompt_name=prompt_name, synopses=synopsis_text)
+                                         prompt_name=prompt_name, synopses=synopsis_text,
+                                         prompt_path=prompt_file)
                     review: List[dict] = []
                     proof_task: Optional[asyncio.Future] = None
                     try:

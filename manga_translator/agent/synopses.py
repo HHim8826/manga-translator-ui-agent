@@ -165,14 +165,15 @@ def prompt_text(known: Dict[str, dict], chapters: Sequence[Tuple[str, str]]) -> 
 
 async def update(client, settings, target_lang: str, work_dir: str, chapter_work_dir: str, prompt_name: str,
                  log: Callable[[str], None] = lambda _m: None,
-                 should_stop: Callable[[], bool] = lambda: False) -> Tuple[str, Dict[str, Any]]:
+                 should_stop: Callable[[], bool] = lambda: False,
+                 prompt_path: str = "") -> Tuple[str, Dict[str, Any]]:
     """Write the synopses the work's earlier chapters lack (or whose translations changed since), then
     return (the text for the prompts, '' without earlier chapters; what was written, for the chapter's
     run_start, {} when nothing was to write). A failed request is logged and that chapter goes without
     a synopsis this time; a stop leaves the rest unwritten."""
     if not work_dir:
         return "", {}
-    chapters = earlier_chapters(work_dir, chapter_work_dir, prompt_name)
+    chapters = earlier_chapters(work_dir, chapter_work_dir, prompt_name, prompt_path)
     if not chapters:
         return "", {}
     store = Synopses(work_dir)

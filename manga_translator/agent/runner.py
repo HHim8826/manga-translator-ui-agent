@@ -42,7 +42,7 @@ from .snap import snap_text
 from .store import AgentStore
 from .store import page_stem
 from .tools import TOOLS, AgentSession, ToolRegistry
-from .work_prompt import WorkPrompt
+from .work_prompt import WorkPrompt, prompt_info
 
 logger = logging.getLogger("manga_translator.agent")
 
@@ -239,7 +239,7 @@ class AgentRunner:
                  font_styles: Optional[Dict[str, dict]] = None, run_info: Optional[Dict[str, Any]] = None,
                  preprocess_failed: Optional[Dict[str, str]] = None, revise: bool = False,
                  revise_fonts=None, default_font: str = "", render_backend=None, work_memory: str = "",
-                 prompt_name: str = "", synopses: str = ""):
+                 prompt_name: str = "", synopses: str = "", prompt_path: str = ""):
         self.settings = settings
         self.synopses = synopses
         """What happened in the work's earlier chapters (``synopses.prompt_text``), in the system prompt."""
@@ -296,7 +296,8 @@ class AgentRunner:
         if work_memory or prompt_name:  # the work's earlier chapters, for search_past_translations
             from .work_memory import EarlierTranslations
 
-            self.session.earlier_chapters = EarlierTranslations(work_memory, store.work_dir, prompt_name)
+            self.session.earlier_chapters = EarlierTranslations(work_memory, store.work_dir, prompt_name,
+                                                                prompt_path)
         self._build_preamble()
 
     # --- conversation -------------------------------------------------------
@@ -855,8 +856,7 @@ class AgentRunner:
                          stems=[page_stem(p) for p in self.pages],
                          model=getattr(self.client, "model_label", ""), target_lang=self.target_lang,
                          memory=self.memory.counts(),
-                         work_prompt={"name": self.work_prompt.name, "terms": len(self.work_prompt.terms)}
-                         if self.work_prompt else None,
+                         work_prompt=prompt_info(self.work_prompt),
                          fonts=list(self.session.font_choices) or None, **({"revise": True} if self.revise else {}),
                          **self.run_info)
         outcomes: List[Dict[str, Any]] = []

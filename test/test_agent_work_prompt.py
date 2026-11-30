@@ -116,7 +116,8 @@ def test_workflow_reads_the_translator_prompt_path(tmp_path):
     store = AgentStore(str(folder / "manga_translator_work"))
     log = os.path.join(store.runs_dir, sorted(os.listdir(store.runs_dir))[-1])
     start = read_events(log)[0]
-    assert start["type"] == "run_start" and start["work_prompt"] == {"name": "work.yaml", "terms": 4}
+    assert start["type"] == "run_start" and start["work_prompt"] == {"name": "work.yaml", "terms": 4,
+                                                                 "path": os.path.abspath(prompt_path)}
     # off: the agent's prompt does not carry it
     client = ScriptedClient(_finish_page())
     asyncio.run(run_agent_workflow(FakeTranslator(tmp_path), [(p, Cfg) for p in paths], {}, client=client,

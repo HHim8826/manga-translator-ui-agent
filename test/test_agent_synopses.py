@@ -44,10 +44,39 @@ def test_chapters_translated_without_the_agent_count_next_to_the_works_chapters(
     hits = [e["translation"] for e in EarlierTranslations("", str(this), "work.yaml").entries()]
     assert hits == ["還在逛街", "去逛街！"]
 
-    # a folder with none of the work's chapters: the chapters there are not taken for the work's
-    lonely = tmp_path / "lonely"
-    _plain_chapter(lonely, "第１話", {"001": [("こんにちは", "你好")]})
-    assert earlier_chapters("", str(_chapter(lonely, "第２話")), "work.yaml") == []
+    # the first chapter run with the agent finds the ones before it too (review 2026-11-30 X4)
+    first = tmp_path / "first"
+    _plain_chapter(first, "第１話", {"001": [("こんにちは", "你好")]})
+    assert [name for name, _ in earlier_chapters("", str(_chapter(first, "第２話")), "work.yaml")] == ["第１話"]
+
+
+def _ran_with(work, run, start):
+    (work / "agent" / "runs" / f"{run}.jsonl").write_text(json.dumps({"type": "run_start", **start}) + "\n",
+                                                          encoding="utf-8")
+
+
+def test_another_works_chapters_in_the_same_folder_are_left_out(tmp_path):
+    """Review 2026-11-30 B1: chapters of several works side by side in one folder. A chapter translated
+    without the agent counts when its folder is named like the work's; one run with a prompt file of the
+    same name (prompt.yaml) when it is the same file, or its folder is named like the work's."""
+    flat = tmp_path / "Downloads"
+    prompt = str(tmp_path / "dict" / "work.yaml")
+    _plain_chapter(flat, "Another Manga 05", {"001": [("秘密の合言葉", "OTHER WORK LINE")]})
+    _plain_chapter(flat, "My Manga 00", {"001": [("はじめまして", "初次見面")]})
+    _chapter(flat, "Another Work 03", pages={"001": [("別の", "OTHER RUN")]})  # its own work.yaml
+    _ran_with(flat / "Another Work 03" / "manga_translator_work", "r1",
+              {"work_prompt": {"name": "work.yaml", "path": str(tmp_path / "elsewhere" / "work.yaml")}})
+    extra = _chapter(flat, "Bonus 01", pages={"001": [("おまけ", "番外")]})
+    _ran_with(extra, "r1", {"work_prompt": {"name": "work.yaml", "path": prompt}})  # the same file
+    mine = _chapter(flat, "My Manga 01", pages={"001": [("こんにちは", "你好")]})
+    _ran_with(mine, "r2", {"redo": {"proofread": 1}})  # its last run a redo: its translation run tells
+    this = _chapter(flat, "My Manga 02")
+    assert [name for name, _ in earlier_chapters("", str(this), "work.yaml", prompt)] == \
+        ["My Manga 01", "My Manga 00", "Bonus 01"]
+    hits = [e["translation"] for e in EarlierTranslations("", str(this), "work.yaml", prompt).entries()]
+    assert "OTHER WORK LINE" not in hits and "OTHER RUN" not in hits and "你好" in hits
+    # without the prompt file's path (an older log) the name and the folder's name decide
+    assert [name for name, _ in earlier_chapters("", str(this), "work.yaml")] == ["My Manga 01", "My Manga 00"]
 
 
 def test_the_chapters_next_to_the_work_memorys_chapters_count_too(tmp_path):

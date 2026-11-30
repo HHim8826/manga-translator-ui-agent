@@ -34,6 +34,14 @@ class WorkPrompt:
     """Where the file was found."""
 
 
+def prompt_info(prompt: Optional[WorkPrompt]) -> Optional[dict]:
+    """The prompt file in a run's ``run_start``: its name, where it is (two works' prompt files are often
+    both called prompt.yaml, review 2026-11-30 B1) and how many terms it has."""
+    if prompt is None:
+        return None
+    return {"name": prompt.name, "path": prompt.path, "terms": len(prompt.terms)}
+
+
 def resolve_path(path: str) -> Optional[str]:
     """The prompt file as the translators find it: as given, or relative to the app folder."""
     if not path:
