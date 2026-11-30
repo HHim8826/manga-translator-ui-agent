@@ -150,6 +150,40 @@ def test_each_earlier_chapter_gets_its_synopsis_once_and_again_when_it_changed(t
     page.write_text(page.read_text(encoding="utf-8").replace("龍", "巨龍"), encoding="utf-8")  # the user's fix
     _text, info = asyncio.run(update(client, AgentSettings(), "CHT", work_dir, str(this), "work.yaml"))
     assert info["written"] == ["第４０話"] and len(client.requests) == 4
+    assert os.path.exists(os.path.join(work_dir, "synopses.json.lock"))  # review 2026-11-30 B4
+
+    # another target language: written again in it (review 2026-11-30 B4)
+    _text, info = asyncio.run(update(client, AgentSettings(), "ENG", work_dir, str(this), "work.yaml"))
+    assert info["written"] == ["第２７話", "第３３話", "第４０話"] and "into English" in client.requests[-1][0]["content"]
+    assert {e["lang"] for e in Synopses(work_dir).load().values()} == {"ENG"}
+    old = {k: {f: v for f, v in e.items() if f != "lang"} for k, e in Synopses(work_dir).load().items()}
+    with open(os.path.join(work_dir, "synopses.json"), "w", encoding="utf-8") as fh:
+        json.dump(old, fh)  # from before the language was kept: taken as in it
+    _text, info = asyncio.run(update(client, AgentSettings(), "CHT", work_dir, str(this), "work.yaml"))
+    assert "written" not in info
+
+
+def test_a_synopsis_that_cannot_be_saved_is_written_again_later(tmp_path, monkeypatch):
+    work_dir, this, _ = _work(tmp_path)
+
+    def busy(*_args, **_kwargs):
+        raise TimeoutError("another run is writing synopses.json")
+
+    monkeypatch.setattr(Synopses, "put", busy)
+    text, info = asyncio.run(update(SynopsisClient(), AgentSettings(), "CHT", work_dir, str(this), "work.yaml"))
+    assert info["written"] == [] and len(info["failed"]) == 3 and text == ""
+    assert info["failed"][0].endswith("(not saved: TimeoutError: another run is writing synopses.json)")
+
+
+def test_a_long_chapter_keeps_its_end_and_every_note(monkeypatch):
+    """Review 2026-11-30 B4: a chapter longer than CHAPTER_TEXT_CHARS was cut at the end, and its
+    synopsis is to tell how it ends."""
+    monkeypatch.setattr(synopses_module, "CHAPTER_TEXT_CHARS", 600)
+    entries = [{"page": f"{p:03d}", "source": f"原文{p}-{i}", "translation": f"譯文{p}-{i}"}
+               for p in range(1, 9) for i in range(6)]
+    text = synopses_module.chapter_text(entries, {"008": "the end"})
+    assert len(text) <= 600 and "Page 008 (what happens: the end):\n- 原文8-0 → 譯文8-0" in text
+    assert all(f"Page {p:03d}" in text for p in range(1, 9)) and "- (4 more line(s) left out)" in text
 
 
 def test_a_failed_synopsis_leaves_that_chapter_out(tmp_path):

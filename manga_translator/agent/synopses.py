@@ -27,7 +27,7 @@ from .work_memory import _where, chapter_order, chapter_translations, earlier_ch
 logger = logging.getLogger("manga_translator.agent")
 
 SYNOPSES = "synopses.json"
-"""In the work's memory folder: normcased chapter folder -> {name, synopsis, fingerprint, written}."""
+"""In the work's memory folder: normcased chapter folder -> {name, synopsis, fingerprint, lang, written}."""
 SYNOPSIS_CHARS = 250
 """About how long one chapter's synopsis is asked to be (characters of the target language)."""
 SYNOPSES_CHARS = 6000
@@ -75,20 +75,37 @@ def page_notes(chapter_work_dir: str) -> Dict[str, str]:
 
 
 def chapter_text(entries: Sequence[Dict[str, Any]], notes: Optional[Dict[str, str]] = None) -> str:
-    """The chapter page by page for its synopsis, cut at ``CHAPTER_TEXT_CHARS``."""
+    """The chapter page by page for its synopsis, within ``CHAPTER_TEXT_CHARS``: a long chapter keeps every
+    page and its note, and fewer lines of each page; cut at the end, it lost how it ends, which the
+    synopsis is to tell (review 2026-11-30 B4)."""
     notes = notes or {}
     by_page: Dict[str, List[Dict[str, Any]]] = {}
     for e in entries:
         by_page.setdefault(str(e.get("page")), []).append(e)
-    lines: List[str] = []
     # a page without text has only its note (review 2026-11-30 B2)
-    for page in sorted(set(by_page) | set(notes), key=chapter_order):
-        lines.append(f"Page {page}" + (f" (what happens: {notes[page]})" if notes.get(page) else "") + ":")
-        lines += [f"- {e.get('source') or ''} → {e.get('translation') or ''}" for e in by_page.get(page, [])]
-    text = "\n".join(lines)
-    if len(text) > CHAPTER_TEXT_CHARS:
-        text = text[:CHAPTER_TEXT_CHARS].rsplit("\n", 1)[0] + "\n(the rest of the chapter is left out)"
-    return text
+    pages = sorted(set(by_page) | set(notes), key=chapter_order)
+
+    def text(per_page: Optional[int]) -> str:
+        lines: List[str] = []
+        for page in pages:
+            lines.append(f"Page {page}" + (f" (what happens: {notes[page]})" if notes.get(page) else "") + ":")
+            said = by_page.get(page, [])
+            kept = said if per_page is None else said[:per_page]
+            lines += [f"- {e.get('source') or ''} → {e.get('translation') or ''}" for e in kept]
+            if len(kept) < len(said):
+                lines.append(f"- ({len(said) - len(kept)} more line(s) left out)")
+        return "\n".join(lines)
+
+    whole = text(None)
+    if len(whole) <= CHAPTER_TEXT_CHARS:
+        return whole
+    for per_page in range(max(len(v) for v in by_page.values()) - 1, -1, -1):
+        cut = text(per_page)
+        if len(cut) <= CHAPTER_TEXT_CHARS:
+            return cut
+    half = CHAPTER_TEXT_CHARS // 2  # the notes alone are too long: its start and its end
+    return (cut[:half].rsplit("\n", 1)[0] + "\n(the middle of the chapter is left out)\n"
+            + cut[-half:].split("\n", 1)[-1])
 
 
 class Synopses:
@@ -110,11 +127,24 @@ class Synopses:
         named = [e for e in known.values() if isinstance(e, dict) and e.get("name") == name]
         return named[0] if len(named) == 1 else None
 
-    def put(self, name: str, folder: str, synopsis: str, fingerprint: str) -> None:
-        known = self.load()
-        known[_where(folder)] = {"name": name, "synopsis": synopsis, "fingerprint": fingerprint,
-                                 "written": time.strftime("%Y-%m-%d %H:%M:%S")}
-        write_json_atomic(self.path, known)
+    def put(self, name: str, folder: str, synopsis: str, fingerprint: str, lang: str = "") -> None:
+        """Under a lock (``synopses.json.lock``): two chapters of the work at once (two windows, the
+        window and the CLI) wrote over each other's (review 2026-11-30 B4)."""
+        from .work_glossary import locked
+
+        with locked(self.path, lock_file=self.path + ".lock"):
+            known = self.load()
+            known[_where(folder)] = {"name": name, "synopsis": synopsis, "fingerprint": fingerprint,
+                                     "lang": lang, "written": time.strftime("%Y-%m-%d %H:%M:%S")}
+            write_json_atomic(self.path, known)
+
+    @staticmethod
+    def current(entry: Optional[dict], fingerprint: str, lang: str) -> bool:
+        """Whether ``entry`` is the synopsis of the chapter as it is now, in ``lang``: written in another
+        target language, it stayed (review 2026-11-30 B4); one from before the language was kept is
+        taken as in it."""
+        return bool(entry and entry.get("synopsis") and entry.get("fingerprint") == fingerprint
+                    and (entry.get("lang") or lang) == lang)
 
 
 async def write_synopsis(client, settings, target_lang: str, name: str, text: str) -> Tuple[str, Any]:
@@ -216,8 +246,7 @@ async def update(client, settings, target_lang: str, work_dir: str, chapter_work
         if not entries:
             continue
         fingerprint = _fingerprint(entries)
-        entry = store.find(known, name, folder)
-        if entry and entry.get("synopsis") and entry.get("fingerprint") == fingerprint:
+        if store.current(store.find(known, name, folder), fingerprint, target_lang):
             continue
         todo.append((name, folder, fingerprint,
                      chapter_text(entries, page_notes(os.path.join(folder, work_name)))))
@@ -261,7 +290,12 @@ async def update(client, settings, target_lang: str, work_dir: str, chapter_work
                 totals[key] += int(getattr(reply, key, 0) or 0)
             totals["requests"] += 1
             if synopsis:
-                store.put(name, folder, synopsis, fingerprint)
+                try:
+                    store.put(name, folder, synopsis, fingerprint, target_lang)
+                except Exception as exc:  # written again at the next chapter's start
+                    logger.warning("agent: the synopsis of %s was not saved", name, exc_info=True)
+                    failed.append(f"{name} (not saved: {type(exc).__name__}: {str(exc)[:120]})")
+                    return
                 written.append(name)
             else:
                 failed.append(f"{name} (no synopsis in the reply)")

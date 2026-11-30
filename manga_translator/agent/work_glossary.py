@@ -319,13 +319,15 @@ _BUSY = {errno.EACCES, errno.EAGAIN, errno.EDEADLK, getattr(errno, "EWOULDBLOCK"
 
 
 @contextlib.contextmanager
-def locked(path: str, wait: float = LOCK_WAIT_SECONDS):
+def locked(path: str, wait: float = LOCK_WAIT_SECONDS, lock_file: str = ""):
     """The prompt file at ``path`` for this run alone (``agent/<name>.lock`` next to it, held): two runs of
     one work (two chapters at once) read and wrote it at the same time, and the terms of one were lost
-    (review 2026-11-28 B17). TimeoutError when the other does not finish in ``wait`` seconds."""
-    folder = os.path.join(os.path.dirname(os.path.abspath(path)), "agent")
-    os.makedirs(folder, exist_ok=True)
-    handle = open(os.path.join(folder, os.path.basename(path) + ".lock"), "a+b")
+    (review 2026-11-28 B17). TimeoutError when the other does not finish in ``wait`` seconds. Another
+    file of the work names its own ``lock_file``."""
+    lock_file = lock_file or os.path.join(os.path.dirname(os.path.abspath(path)), "agent",
+                                          os.path.basename(path) + ".lock")
+    os.makedirs(os.path.dirname(os.path.abspath(lock_file)), exist_ok=True)
+    handle = open(lock_file, "a+b")
     held = False
     try:
         deadline = time.monotonic() + wait
