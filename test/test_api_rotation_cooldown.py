@@ -60,6 +60,23 @@ def test_a_usage_limit_is_not_retried_and_the_next_request_keeps_its_reset_time(
     assert quota_resets(caught.value).get("resets_at")  # the redo list can say when
 
 
+def test_the_last_error_is_kept_without_its_request(monkeypatch):
+    """Review 2026-11-30 P2: the endpoint's last error was kept until its next failure, with its
+    traceback and the request (the page images, 1-3 MB each)."""
+    monkeypatch.setattr(rotation.asyncio, "sleep", lambda s: asyncio.sleep(0))
+
+    async def operation(_endpoint):
+        raise _limit()
+
+    with pytest.raises(rotation.APIRotationExhaustedError):
+        _run(_endpoint(), operation, retry_same=_retry_same, cooldown_for=quota_reset_seconds)
+    kept = rotation._LAST_ERRORS["test-k1"]
+    assert isinstance(kept, rotation.KeptAPIError) and kept.__traceback__ is None
+    assert not hasattr(kept.response, "request") and kept.status_code == 429 and kept.kind == "RateLimitError"
+    assert "429" in str(kept) and quota_reset_seconds(kept) == 792
+    assert quota_reset_seconds(rotation.KeptAPIError(_limit(seconds=None, retry_after=30))) == 30
+
+
 def test_a_short_rate_limit_waits_for_the_endpoint(monkeypatch):
     slept = []
 

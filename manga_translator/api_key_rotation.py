@@ -36,6 +36,7 @@ _INDEXED_ENV_RE = re.compile(r"^(?P<base>.+)_(?P<index>[1-9]\d*)$")
 _STATUS_LOCK = threading.RLock()
 _API_STATUS: dict[str, dict[str, Any]] = {}
 _LAST_ERRORS: dict[str, Exception] = {}
+"""Status key -> ``KeptAPIError`` of the endpoint's last failure."""
 """The error that put each endpoint into its state: the cause of a request made while all cool down."""
 _ROUND_ROBIN_CURSORS: dict[str, int] = {}
 _STATUS_KEY_SECRET = secrets.token_bytes(32)
@@ -333,6 +334,32 @@ def is_rate_limit_cooldown_error(error: Exception) -> bool:
     )
 
 
+class KeptAPIError(Exception):
+    """What ``_LAST_ERRORS`` keeps of an endpoint's last failure until its next one: the message, the
+    status code, the body and the headers (a 429's reset time; the user's message). The error itself held
+    its traceback and, an openai error, the request with its page images (1-3 MB each) (review
+    2026-11-30 P2)."""
+
+    def __init__(self, error: BaseException):
+        super().__init__(str(error or ""))
+        self.kind = type(error).__name__
+        self.status_code = _extract_status_code(error)
+        body = getattr(error, "body", None)
+        self.body = body if isinstance(body, (dict, list, str)) else None
+        headers = getattr(getattr(error, "response", None), "headers", None)
+        try:
+            headers = {str(k).lower(): str(v) for k, v in headers.items()} if hasattr(headers, "items") else {}
+        except Exception:
+            headers = {}
+        self.response = _KeptResponse(self.status_code, headers)
+
+
+@dataclass
+class _KeptResponse:
+    status_code: int | None
+    headers: dict
+
+
 def record_api_failure(endpoint: APIEndpoint, error: Exception, cooldown_seconds: float | None = None) -> None:
     """``cooldown_seconds``: how long a rate limit lasts when the caller can read it from the error
     (a body's reset time); else its Retry-After header, else a minute."""
@@ -343,7 +370,7 @@ def record_api_failure(endpoint: APIEndpoint, error: Exception, cooldown_seconds
     else:
         cooldown_seconds = _extract_retry_after_seconds(error) or DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS
     with _STATUS_LOCK:
-        _LAST_ERRORS[endpoint.status_key] = error
+        _LAST_ERRORS[endpoint.status_key] = KeptAPIError(error)
         payload = _endpoint_identity(endpoint)
         state = "failed"
         if permanently_unavailable:
