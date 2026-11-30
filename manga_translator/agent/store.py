@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import unicodedata
 from typing import Any, Dict, List, Optional
 
@@ -47,26 +48,43 @@ def write_json_atomic(path: str, data: Any) -> None:
         raise
 
 
+READ_ATTEMPTS = 5
+READ_RETRY_SECONDS = 0.2
+
+
 def _read_json(path: str, default: Any) -> Any:
-    """``path`` read as JSON; ``default`` when it is not there, or cannot be read (cut short by a power
+    """``path`` read as JSON; ``default`` when it is not there, or is not JSON (cut short by a power
     cut or a sync: one such file stopped the run or the window; it is kept as ``<path>.broken``)
-    (review 2026-11-28 B18)."""
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return json.load(fh)
-    except FileNotFoundError:
-        return default
-    except (OSError, ValueError) as exc:
-        broken = path + ".broken"
+    (review 2026-11-28 B18). A file another program holds for a moment (an antivirus scan, a sync) is
+    read again a few times, then its error is raised: taken as empty, a caller that reads, changes and
+    writes it back wrote it empty (review 2026-11-30 B3)."""
+    for attempt in range(1, READ_ATTEMPTS + 1):
         try:
-            if not os.path.exists(broken):
-                shutil.copy2(path, broken)
+            with open(path, "r", encoding="utf-8") as fh:
+                return json.load(fh)
+        except FileNotFoundError:
+            return default
+        except ValueError as exc:
+            return _broken(path, default, exc)
         except OSError:
-            broken = ""
-        logging.getLogger("manga_translator.agent").warning(
-            f"agent: cannot read {path} ({exc}); it is taken as empty"
-            + (f", the file is kept as {os.path.basename(broken)}" if broken else ""))
-        return default
+            if attempt == READ_ATTEMPTS:
+                raise
+            time.sleep(READ_RETRY_SECONDS)
+    return default
+
+
+def _broken(path: str, default: Any, exc: Exception) -> Any:
+    """A file that is not JSON: kept once as ``<path>.broken``, read as ``default``."""
+    broken = path + ".broken"
+    try:
+        if not os.path.exists(broken):
+            shutil.copy2(path, broken)
+    except OSError:
+        broken = ""
+    logging.getLogger("manga_translator.agent").warning(
+        f"agent: cannot read {path} ({exc}); it is taken as empty"
+        + (f", the file is kept as {os.path.basename(broken)}" if broken else ""))
+    return default
 
 
 def normalize(text: str) -> str:

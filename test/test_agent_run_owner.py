@@ -79,6 +79,32 @@ def test_a_file_cut_short_is_read_as_empty_and_kept(tmp_path, caplog):
     assert _read_json(str(tmp_path / "none.json"), None) is None
 
 
+def test_a_file_held_for_a_moment_is_read_again_not_taken_as_empty(tmp_path, monkeypatch):
+    """Review 2026-11-30 B3: a file another program held (an antivirus scan, a sync) was taken as empty,
+    and a caller that reads, changes and writes it back wrote it empty."""
+    from manga_translator.agent import store as store_module
+
+    path = tmp_path / "glossary.json"
+    path.write_text('[{"source": "魔剣", "target": "魔劍"}]', encoding="utf-8")
+    real_open, held = open, [2]
+
+    def held_open(file, *args, **kwargs):
+        if str(file) == str(path) and held[0]:
+            held[0] -= 1
+            raise PermissionError(13, "held by another program")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(store_module, "open", held_open, raising=False)
+    monkeypatch.setattr(store_module.time, "sleep", lambda _s: None)
+    assert _read_json(str(path), []) == [{"source": "魔剣", "target": "魔劍"}]
+    held[0] = 99
+    with pytest.raises(PermissionError):
+        _read_json(str(path), [])
+    with pytest.raises(PermissionError):  # the memory is not read as empty, to be written back so
+        AgentMemory(str(tmp_path))
+    assert not (tmp_path / "glossary.json.broken").exists()
+
+
 def test_a_broken_journal_and_sidecar_do_not_stop_the_next_run(tmp_path):
     folder = tmp_path / "chapter"
     folder.mkdir()
