@@ -65,10 +65,10 @@ Leave good areas alone. When every area is fine, noted or flagged, call finish_r
 Write every reason and flag in {reason_lang}; a human reads them."""
 
 HUMAN = {
-    "CHT": {"residual": "修圖後仍偵測到殘留文字", "steps": "修圖審查在 {steps} 步後停止，沒有完成",
-            "low": "修圖與程式檢查的信心分數 {score:.2f}", "error": "修圖審查失敗：{error}"},
-    "CHS": {"residual": "修图后仍检测到残留文字", "steps": "修图审查在 {steps} 步后停止，没有完成",
-            "low": "修图与程序检查的置信分数 {score:.2f}", "error": "修图审查失败：{error}"},
+    "CHT": {"residual": "修復後仍檢測到殘留文字", "steps": "修復審查在 {steps} 步後停止，沒有完成",
+            "low": "修復與程式檢查的信心 {score:.0%}", "error": "修復審查失敗：{error}"},
+    "CHS": {"residual": "修复后仍检测到残留文字", "steps": "修复审查在 {steps} 步后停止，没有完成",
+            "low": "修复与程序检查的置信度 {score:.0%}", "error": "修复审查失败：{error}"},
     "ENG": {"residual": "text is still detected after inpainting", "steps": "the inpaint review stopped after {steps} steps",
             "low": "inpaint and program check score {score:.2f}", "error": "inpaint review failed: {error}"},
 }
@@ -629,15 +629,23 @@ class InpaintReviewer:
     def _save(self, doc: PageDoc, page: InpaintPage, session: ReviewSession,
               usage: Dict[str, int]) -> Dict[str, Any]:
         stem = doc.stem
-        if json_guard.taken(doc.json_path):  # saved in the editor during the review: the user's
+
+        def users() -> Dict[str, Any]:  # saved in the editor during the review: the user's
             self.events.emit("inpaint_done", page=stem, agent="inpaint", status="done", skipped="edited",
                              units=len(page.units), retried=0, filled=0, flagged=0, image=doc.image_path)
             return {"page": stem, "image": doc.image_path, "status": "skipped", "reason": "saved in the editor"}
+
+        if json_guard.taken(doc.json_path):
+            return users()
         composite = page.composite()
         saved = None
         if self.save_image is not None:
             # raises when the image was not written: the render must not reuse an older one
             saved = self.save_image(doc.image_path, composite)
+        if json_guard.taken(doc.json_path):
+            # saved in the editor while the image was written: read and noted, the user's file got the
+            # review's mask and was taken for the run's (its changes lost their guard) (audit 2026-12-02)
+            return users()
         with open(doc.json_path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
         entry = data[doc.key]

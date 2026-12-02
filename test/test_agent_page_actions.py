@@ -92,7 +92,9 @@ def test_an_old_run_log_does_not_mix_with_the_live_run(app, tmp_path):  # noqa: 
                                         {"type": "page_done", "run": "r0", "page": "009", "status": "done"}])
     page.open_run_log(old)
     assert _texts(page)[1:] == ["009 · Agent Page Done"]
-    assert page.subtitle_label.text() == "Agents Viewing Log file=old.jsonl" and not page.live_button.isHidden()
+    # the log's chapter says which (audit 2026-12-02); its path in the tooltip
+    assert page.subtitle_label.text() == "Agents Viewing Log Chapter chapter=第35話 file=old.jsonl"
+    assert page.subtitle_label.toolTip().endswith("old.jsonl") and not page.live_button.isHidden()
     page._handle_live({"type": "page_done", "run": "r1", "page": "001", "status": "done", "flags": 2})
     assert _texts(page)[1:] == ["009 · Agent Page Done"]  # kept, not shown
     page.live_button.click()

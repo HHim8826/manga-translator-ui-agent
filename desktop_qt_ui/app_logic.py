@@ -1944,7 +1944,18 @@ class MainAppLogic(QObject):
             from ui.main_page.pages.agent_rerun import REDO, ask_rerun
 
             lock = (task_config.get("agent") or {}).get("revise_lock_user_edits", True) is not False
-            chosen = ask_rerun(getattr(self, "main_view", None), self._t, resolved_files, lock=lock)
+            try:
+                chosen = ask_rerun(getattr(self, "main_view", None), self._t, resolved_files, lock=lock)
+            except Exception as exc:
+                # a page file held by a sync or an antivirus: raised here, the task stayed "starting"
+                # with no worker to stop, until the app was restarted (audit 2026-12-02)
+                self._ui_log(f"AI Agent: the earlier results could not be read: {exc}", "ERROR")
+                self.state_manager.set_translating(False)
+                self.state_manager.set_status_message("就绪")
+                from PyQt6.QtWidgets import QMessageBox
+                QMessageBox.warning(getattr(self, "main_view", None), self._t("AI Agent"),
+                                    self._t("Agent Rerun Check Failed", error=f"{type(exc).__name__}: {exc}"))
+                return
             if chosen is None:
                 self._ui_log("AI Agent: the run was cancelled, earlier results stay as they are")
                 self.state_manager.set_translating(False)
@@ -1960,6 +1971,8 @@ class MainAppLogic(QObject):
             elif len(chosen_files) != len(resolved_files):
                 self._ui_log(f"AI Agent: processing {len(chosen_files)} page(s) that are not done yet")
             resolved_files = chosen_files
+        # the completion dialog opens the first page left to check in the editor's AI Agent tab
+        self.last_task_agent = bool((task_config.get("cli") or {}).get("agent_workflow", False))
 
         # 启动真正的翻译任务
         self._start_translation_worker(resolved_files, task_config)
@@ -2157,13 +2170,14 @@ class MainAppLogic(QObject):
                 )
                 self.warning_dialog_requested.emit(all_skipped_message)
             elif failed_count > 0:
-                self.state_manager.set_status_message(f"任务完成，成功处理 {self.saved_files_count} 个文件，失败 {failed_count} 个文件。")
+                self.state_manager.set_status_message(self._t(
+                    "task_completed_failed_status", saved=self.saved_files_count, failed=failed_count))
             elif skipped_count > 0:
-                self.state_manager.set_status_message(
-                    f"任务完成，成功处理 {self.saved_files_count} 个文件，已跳过 {skipped_count} 个文件。"
-                )
+                self.state_manager.set_status_message(self._t(
+                    "task_completed_skipped_status", saved=self.saved_files_count, skipped=skipped_count))
             else:
-                self.state_manager.set_status_message(f"任务完成，成功处理 {self.saved_files_count} 个文件。")
+                self.state_manager.set_status_message(self._t(
+                    "task_completed_status", saved=self.saved_files_count))
             
             # 重置主视图的进度条
             if hasattr(self, 'main_view') and self.main_view:
@@ -2451,7 +2465,8 @@ class TranslationWorker(QObject):
         return key
 
     _AGENT_PROGRESS_KEYS = {"preprocess": "Agent Progress Preprocess", "translate": "Agent Progress Translate",
-                            "proofread": "Agent Progress Proofread", "render": "Agent Progress Render"}
+                            "proofread": "Agent Progress Proofread", "render": "Agent Progress Render",
+                            "synopses": "Agent Progress Synopses"}
 
     @staticmethod
     def _agent_bar(state: dict, stage: str, done: int, total: int, now: float | None = None):

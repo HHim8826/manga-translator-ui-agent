@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import os
 from typing import Callable, List, Optional
 
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -32,6 +33,8 @@ class AgentReviewPanel(QWidget):
     """Region data to add back to the page."""
     attempt_requested = pyqtSignal(str, int)
     """An inpaint area and the attempt to use."""
+    count_changed = pyqtSignal(int)
+    """The page's flags still to check (the tab's title shows them)."""
 
     def __init__(self, translate: Callable[..., str], parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -39,6 +42,8 @@ class AgentReviewPanel(QWidget):
         self.review: Optional[agent_review.PageReview] = None
         self.regions: List[dict] = []
         self.image_path: Optional[str] = None
+        self.load_error = ""
+        """Why the page's AI Agent record could not be read ("" when it could, or there is none)."""
         self._stale = False
         self._build()
         self.refresh_ui_texts()
@@ -66,6 +71,9 @@ class AgentReviewPanel(QWidget):
         self.restore_button.clicked.connect(self._restore)
         self.attempt_button = PushButton(self)
         self.attempt_button.clicked.connect(self._use_attempt)
+        self.resolve_button = PushButton(self)
+        self.resolve_button.clicked.connect(self._toggle_resolved)
+        buttons.addWidget(self.resolve_button)
         buttons.addWidget(self.restore_button)
         buttons.addWidget(self.attempt_button)
         layout.addWidget(self.summary_label)
@@ -77,6 +85,7 @@ class AgentReviewPanel(QWidget):
         self.restore_button.setText(self._t("Agent Review Restore"))
         self.restore_button.setToolTip(self._t("Agent Review Restore Tip"))
         self.attempt_button.setText(self._t("Agent Review Use Attempt"))
+        self.resolve_button.setToolTip(self._t("Agent Review Resolve Tip"))
         self._fill()
 
     # --- data -------------------------------------------------------------------
@@ -84,10 +93,23 @@ class AgentReviewPanel(QWidget):
         """The editor opened a page (or reloaded it)."""
         self.image_path = image_path
         self.regions = list(regions or [])
+        self.load_error = ""
         try:
-            self.review = agent_review.load(image_path) if image_path else None
-        except Exception:  # a broken sidecar must not break the editor
+            # read once: a file another program holds made the editor wait for the retries
+            self.review = agent_review.load(image_path, attempts=1) if image_path else None
+        except OSError as exc:  # held by a sync or an antivirus: "not processed" made the page look new
+            self.review = None  # (audit 2026-12-02)
+            self.load_error = self._t("Agent Review Unreadable", error=f"{type(exc).__name__}: {exc}")
+        except Exception as exc:  # a sidecar with wrong data must not break the editor
             self.review = None
+            self.load_error = self._t("Agent Review Invalid", error=f"{type(exc).__name__}: {str(exc)[:160]}")
+        if self.review is None and not self.load_error and image_path:
+            try:
+                sidecar = agent_review.sidecar_file(image_path)
+                if os.path.exists(sidecar):  # there, and not JSON: kept as .broken
+                    self.load_error = self._t("Agent Review Broken", file=os.path.basename(sidecar) + ".broken")
+            except Exception:
+                pass
         self._fill()
 
     def set_regions(self, regions: List[dict]) -> None:
@@ -112,7 +134,7 @@ class AgentReviewPanel(QWidget):
     def _summary(self) -> str:
         review = self.review
         if review is None:
-            return self._t("Agent Review Empty")
+            return self.load_error or self._t("Agent Review Empty")
         from ui.main_page.pages.agents_page import PAGE_STATE_KEYS
 
         # "pending": the sidecar was saved before the agent marked the page done
@@ -156,9 +178,12 @@ class AgentReviewPanel(QWidget):
             if review is None:
                 return
             chosen = None
-            flags = self._group(self._t("Agent Review Flags", count=len(review.flags)))
+            flags = self._group(self._t("Agent Review Flags", count=agent_review.open_flags(review.flags)))
             for index, flag in enumerate(review.flags):
-                item = self._row(flags, self._flag_text(flag), ("flag", index), flag.reason, WARN)
+                text = self._flag_text(flag)
+                if flag.resolved:  # dealt with: grey, not counted
+                    text += " · " + self._t("Agent Review Resolved")
+                item = self._row(flags, text, ("flag", index), flag.reason, MUTED if flag.resolved else WARN)
                 chosen = item if select == ("flag", index) else chosen
             skipped = self._group(self._t("Agent Review Skipped", count=len(review.skipped)))
             for index, box in enumerate(review.skipped):
@@ -190,6 +215,7 @@ class AgentReviewPanel(QWidget):
         finally:
             self.tree.blockSignals(False)
             self._update_buttons()
+            self.count_changed.emit(agent_review.open_flags(self.review.flags) if self.review is not None else 0)
 
     def _flag_text(self, flag) -> str:
         """``翻譯 · 第 4 框：原文不確定``, numbered like the editor's boxes (each agent numbers its own way)."""
@@ -227,6 +253,10 @@ class AgentReviewPanel(QWidget):
                                        and not self._restored(self.review.skipped[key[1]]))
         unit = self._unit(key[1]) if key and key[0] == "attempt" else None
         self.attempt_button.setEnabled(unit is not None and key[2] != unit.chosen)
+        flag = self.review.flags[key[1]] if key and key[0] == "flag" and self.review is not None else None
+        self.resolve_button.setEnabled(flag is not None)
+        self.resolve_button.setText(self._t("Agent Review Unresolve" if flag is not None and flag.resolved
+                                            else "Agent Review Resolve"))
 
     def _show_detail(self) -> None:
         item = self.tree.currentItem()
@@ -261,6 +291,18 @@ class AgentReviewPanel(QWidget):
         if self.review is None or not key or key[0] != "skipped" or self._restored(self.review.skipped[key[1]]):
             return
         self.restore_requested.emit(agent_review.restore_data(self.review.skipped[key[1]], self.regions))
+
+    def _toggle_resolved(self) -> None:
+        key = self._key()
+        if self.review is None or not key or key[0] != "flag":
+            return
+        flag = self.review.flags[key[1]]
+        try:
+            agent_review.set_resolved(self.review, flag, not flag.resolved)
+        except Exception as exc:  # the AI Agent wrote the page meanwhile, or the file is held
+            self.summary_label.setText(self._t("Agent Review Resolve Failed", error=str(exc)))
+            return
+        self._fill(select=key)
 
     def _use_attempt(self) -> None:
         key = self._key()

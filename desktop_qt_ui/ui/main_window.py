@@ -129,8 +129,9 @@ class MainWindow(FluentWindow):
 
         # 设置 app_logic 对 main_view 的引用，用于更新进度条
         self.app_logic.main_view = self.main_view
+        self.main_view.agents_page.listed_files = lambda: list(getattr(self.app_logic, "source_files", None) or [])
         self.main_view.agents_page.open_in_editor_requested.connect(
-            lambda path: self.enter_editor_mode(file_to_load=path))
+            lambda path: self.enter_editor_mode(file_to_load=path, agent_tab=True))
         # the run's start, not the start button: the question whether to redo pages comes first,
         # and a cancelled start stays on the page it was on
         self.main_view.agents_page.run_started.connect(self._show_agents_page_on_start)
@@ -700,6 +701,20 @@ class MainWindow(FluentWindow):
         if self.editor_controller:
             self.editor_controller.redo()
 
+    def _first_page_to_check(self, saved_files: list):
+        """The first saved page the AI Agent left flags on (the editor opened the first page saved)."""
+        from manga_translator.agent import review as agent_review
+
+        for output in saved_files[:300]:
+            source = self.app_logic.resolve_completed_source(output) or output
+            try:
+                found = agent_review.load(source, attempts=1)
+            except Exception:
+                continue
+            if found is not None and agent_review.open_flags(found.flags):
+                return output
+        return None
+
     @pyqtSlot(list)
     def on_task_completed(self, saved_files: list):
         """
@@ -737,7 +752,13 @@ class MainWindow(FluentWindow):
             )
 
             if reply == QMessageBox.StandardButton.Yes:
-                self.enter_editor_mode(files_to_load=saved_files)
+                first = self._first_page_to_check(saved_files) if getattr(self.app_logic, "last_task_agent", False) \
+                    else None
+                if first is not None:  # an AI Agent run: its first page with flags, in the AI Agent tab
+                    self.enter_editor_mode(files_to_load=[first] + [f for f in saved_files if f != first],
+                                           agent_tab=True)
+                else:
+                    self.enter_editor_mode(files_to_load=saved_files)
         except Exception as e:
             self.logger.error(f"Error in on_task_completed: {e}", exc_info=True)
             import traceback
@@ -844,14 +865,18 @@ class MainWindow(FluentWindow):
             self.editor_view.property_panel.repopulate_options()
         self.switchTo(self.editor_view)
 
-    def enter_editor_mode(self, file_to_load: str = None, files_to_load: list = None):
+    def enter_editor_mode(self, file_to_load: str = None, files_to_load: list = None, agent_tab: bool = False):
         """
         Switches to the editor view and loads the necessary files.
         file_to_load: 单个文件路径（双击文件时使用）
         files_to_load: 保存结果列表（从翻译完成进入时使用，用于定位要打开的原图）
+        agent_tab: open the AI Agent tab (from the AI Agent page, or a run's first page to check): it
+        stayed on the tab used last (audit 2026-12-02)
         """
         try:
             self._ensure_editor_initialized()
+            if agent_tab and self.editor_view is not None and hasattr(self.editor_view, "show_agent_tab"):
+                self.editor_view.show_agent_tab()
             if self.editor_view and self.editor_view.property_panel:
                 self.editor_view.property_panel.repopulate_options()
 

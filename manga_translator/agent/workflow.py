@@ -367,7 +367,7 @@ def _earlier(work_memory: str, store: AgentStore, prompt_name: str, prompt_path:
 
 async def _synopses(client, settings: AgentSettings, target_lang: str, folder: str, work_dir: str,
                     prompt_name: str, log, should_stop: Callable[[], bool],
-                    prompt_path: str = "") -> Tuple[str, Dict[str, Any]]:
+                    prompt_path: str = "", progress=None) -> Tuple[str, Dict[str, Any]]:
     """The synopses of the work's earlier chapters for the prompts (``synopses.py``), the missing ones
     written first: (text, what was written for run_start). Only with the work's memory (share_memory):
     they are kept in its folder. A failure leaves the chapter without them."""
@@ -377,12 +377,14 @@ async def _synopses(client, settings: AgentSettings, target_lang: str, folder: s
 
     chapter = os.path.basename(os.path.dirname(os.path.abspath(work_dir)))
 
-    def progress(done: int, total: int) -> None:  # until the run_start (review 2026-11-30 X1)
+    def report(done: int, total: int) -> None:  # until the run_start (review 2026-11-30 X1)
         broadcast("workflow_stage", stage="synopses", chapter=chapter, done=done, total=total)
+        # the translation page too: it said "translating 0/N pages" for minutes (audit 2026-12-02)
+        _report(progress, "synopses", done, total)
 
     try:
         return await synopses.update(client, settings, target_lang, folder, work_dir, prompt_name, log,
-                                     should_stop, prompt_path=prompt_path, on_progress=progress)
+                                     should_stop, prompt_path=prompt_path, on_progress=report)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -523,11 +525,17 @@ class _RenderEvents:
                          **({"skipped": skipped} if skipped else {}))
 
     def saved(self, ctx) -> None:  # the translator's on_result_saved hook
-        from ..utils.path_manager import find_inpainted_path
+        from ..utils.path_manager import find_inpainted_path, find_json_path
 
         image = _image_path(getattr(ctx, "image_name", "") or "")
         if not image:
             return
+        # the render wrote the page's JSON back (load_text + save_text) before this hook: the file as it
+        # is now is the run's. Not noted, the run's end took every rendered page for one the user saved
+        # in the editor during the run (USERS_SAVE), and the next run, or the redo of an inpaint review,
+        # left them all as the user's (audit 2026-12-02). A file the user did save stays theirs (note
+        # leaves it).
+        json_guard.note(find_json_path(image))
         error = getattr(ctx, "translation_error", None)
         if error:  # the pipeline could not typeset the page (out of memory, say) and saved it untranslated
             self._end(image, "failed", error=str(error), output=getattr(ctx, "output_path", None))
@@ -669,6 +677,25 @@ def _keep_outputs(translator, items: List[tuple], save_info: Optional[dict], log
     if kept:
         log(f"[Agent] {kept} output image(s) from before the check copied to agent/backups")
     return unsaved
+
+
+def _existing_output_context(translator, path: str, save_info: dict):
+    """A page left out because its output image is there, as the translation's own skip says it
+    (``utils.batch_skip``): the app's "all skipped: delete them or turn on overwrite" applies."""
+    from ..utils import Context
+
+    try:
+        output = translator._calculate_output_path(path, save_info)
+    except Exception:
+        output = None
+    ctx = Context()
+    ctx.image_name = path
+    ctx.success = True
+    ctx.skipped = True
+    ctx.skip_reason = "existing_output"
+    ctx.skip_message = f"Output file already exists: {os.path.basename(output or path)}"
+    ctx.output_path = output
+    return ctx
 
 
 def _left_out_context(path: str, status: str, error: str = ""):
@@ -847,7 +874,9 @@ async def _redo_chapter(pages: List[str], store: AgentStore, events: EventLog, c
                     "redo_none"
             elif guard is not None:
                 guard.page_finished(path)
-            flags = len(side.get("review_flags") or [])
+            from .review import open_flags
+
+            flags = open_flags([f for f in side.get("review_flags") or [] if isinstance(f, dict)])
             outcomes.append({"page": stems[path], "image": path, "status": status, "flags": flags})
             if ended != "stopped":
                 events.emit("page_done", page=stems[path], status=status, flags=flags, image=path)
@@ -886,6 +915,9 @@ async def run_agent_workflow(
         return []
     paths = [_image_path(image) for image, _ in images_with_configs]
     render_info = save_info
+    existing: list = []
+    """Pages left out because their output image is there (overwrite off): reported as a translation
+    reports them, so the batch summary names them and says how to go on (audit 2026-12-02)."""
     if save_info is not None and not save_info.get("overwrite", True):
         if revise or redo:
             # their output images are copied to agent/backups first (_keep_outputs) and the run is
@@ -900,8 +932,9 @@ async def run_agent_workflow(
                     "as they are: " + ", ".join(os.path.basename(p) for p in paths if _key(p) in kept))
                 images_with_configs = [item for item in images_with_configs
                                        if _key(_image_path(item[0])) not in kept]
+                existing = [_existing_output_context(translator, p, save_info) for p in paths if _key(p) in kept]
                 if not images_with_configs:
-                    return []
+                    return existing
                 paths = [_image_path(image) for image, _ in images_with_configs]
     config = images_with_configs[0][1]
     saved = {name: getattr(translator, name, False) for name in MODE_FLAGS}
@@ -1079,7 +1112,9 @@ async def run_agent_workflow(
 
                     # a stop meanwhile leaves the rest unwritten; the runner then stops as at any page
                     synopsis_text, written = await _synopses(client, settings, target_lang, work_memory, work_dir,
-                                                             prompt_name, log, should_stop, prompt_file)
+                                                             prompt_name, log, should_stop, prompt_file, progress)
+                    if written:  # the translation page says the translation again
+                        _report(progress, "translate", translated[0], len(paths))
                     use_styles = work_prompt is not None and settings.choose_fonts and font_service is not None
                     styles_path = work_fonts_path(work_prompt.path) if use_styles else ""
                     runner = AgentRunner(settings, client, store, events, pages, target_lang, should_stop,
@@ -1173,7 +1208,7 @@ async def run_agent_workflow(
         if not render:
             if guard is None:
                 record_saved(paths)
-            return []
+            return existing
         from ..utils.path_manager import find_json_path
 
         # Only pages the agent translated: a failed page, or one the run never reached, has only the
@@ -1236,7 +1271,7 @@ async def run_agent_workflow(
         if guard is None:  # what the run leaves, so the next run sees changes made in the editor
             record_saved(paths)
         return results + [_left_out_context(path, status, errors.get(_key(path), ""))
-                          for path, status in left_out.items()]
+                          for path, status in left_out.items()] + existing
     except asyncio.CancelledError:
         if not chapter_logs:  # stopped before a chapter started: the page would wait for it
             broadcast("workflow_stage", stage="stopped")

@@ -408,10 +408,10 @@ def test_each_page_starts_afresh_with_the_earlier_pages_translations(tmp_path):
     assert last[:2] == first[:2], "the preamble is the same: cached"
     assert len(last) == 3 and len(first) == 3, "preamble + the page's own message, nothing from earlier pages"
     text = last[2]["content"][0]["text"]
-    assert text.startswith("Pages before this one, already translated: 001, 002, 003.")
-    assert "Not repeated here" not in text
+    assert "Pages before this one, already translated: 001, 002, 003." in text
+    assert "not repeated here" not in text
     assert text.index("Page 001 as translated:\n- #1 text1 → 譯1") < text.index("Page 002 as translated:") \
-        < text.index("Page 003 as translated:")
+        < text.index("Page 003 as translated:") < text.index("Pages before this one")  # the list last
     assert sum(1 for part in last[2]["content"] if part.get("type") == "image_url") == 1  # page 4 only
     assert not any(e["type"] == "compact" for e in read_events(events.path))
 
@@ -425,7 +425,7 @@ def test_a_chapter_run_in_parts_sees_the_pages_an_earlier_run_translated(tmp_pat
     asyncio.run(later.run())
     events.close()
     text = client.requests[0][2]["content"][0]["text"]
-    assert text.startswith("Pages before this one, already translated: 001, 002.")  # 002 before 010
+    assert "Pages before this one, already translated: 001, 002." in text  # 002 before 010
     assert "Page 001 as translated:\n- #1 text1 → 譯1" in text and "Page 002 as translated:" in text
     # the image of 002, not in this run's pages, is found in the chapter's folder
     parts = client.requests[0][2]["content"]
@@ -461,8 +461,8 @@ def test_a_later_run_is_told_the_translations_as_corrected_in_the_editor(tmp_pat
     later.session.past += [{"page": f"{i:03d}", "id": 1, "source": "s", "translation": "t", "category": None}
                            for i in range(11, 11 + RECAP_NAMES)]
     recap = later.recap(f"{11 + RECAP_NAMES:03d}")
-    assert recap.startswith(f"Pages before this one, already translated: {RECAP_NAMES + 3} pages, 001 to "
-                            f"{10 + RECAP_NAMES:03d}.")
+    assert f"Pages before this one, already translated: {RECAP_NAMES + 3} pages, 001 to " \
+           f"{10 + RECAP_NAMES:03d}." in recap
 
 
 def test_earlier_page_images_come_with_each_page_when_asked(tmp_path, monkeypatch):

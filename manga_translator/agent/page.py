@@ -379,6 +379,23 @@ class RegionError(ValueError):
     """Bad tool arguments; the message is sent back to the model."""
 
 
+def _confidence(value) -> Optional[float]:
+    """The model's confidence as 0-1, checked before a tool changes anything: a bad one ("high", [0.9])
+    failed after the region was changed, and left it half done (a note's region kept as drawn with no
+    note: taken as finished) (audit 2026-12-02)."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise RegionError("confidence must be a number from 0 to 1")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise RegionError("confidence must be a number from 0 to 1") from None
+    if number != number:  # NaN
+        raise RegionError("confidence must be a number from 0 to 1")
+    return max(0.0, min(1.0, number))
+
+
 class PageDoc:
     def __init__(self, image_path: str, json_path: str, raw: dict):
         if not raw:
@@ -547,6 +564,7 @@ class PageDoc:
     def set_text(self, rid, source_text: str, translation: str, category: str = "dialogue",
                  confidence: Optional[float] = None, ruby: str = "", reason: str = "") -> Region:
         region = self._notes_free(self._not_a_note(self._unlocked(self.get(rid))))
+        confidence = _confidence(confidence)
         translation = with_breaks(translation)
         if not translation.strip():
             raise RegionError(f"#{region.id}: translation is empty; use skip_region for text that stays as it is")
@@ -559,7 +577,7 @@ class PageDoc:
         region.translation = translation
         region.ruby = (ruby or "").strip()
         region.category = category or region.category or "dialogue"
-        region.confidence = None if confidence is None else max(0.0, min(1.0, float(confidence)))
+        region.confidence = confidence
         region.skipped = False
         region.skip_category = ""
         if reason:
@@ -593,6 +611,7 @@ class PageDoc:
             raise RegionError("reason is required")
         if category and category not in CATEGORIES:
             raise RegionError(f"category must be one of {', '.join(CATEGORIES)}")
+        confidence = _confidence(confidence)
         self._checkpoint(f"note #{region.id}")
         self._drop_notes(region)
         self._agents(region)
@@ -610,8 +629,7 @@ class PageDoc:
                      "stroke_width": place.stroke})
         note = Region(id=max(self.regions, default=0) + 1, data=data, source_text=source or None,
                       translation=place.text, category=region.category, origin="note", note_of=region.id,
-                      confidence=None if confidence is None else max(0.0, min(1.0, float(confidence))),
-                      reasons=[reason])
+                      confidence=confidence, reasons=[reason])
         data["center"] = note.center
         self.regions[note.id] = note
         self.order.insert(self.order.index(region.id) + 1, note.id)

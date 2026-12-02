@@ -25,12 +25,12 @@ def test_older_pages_beyond_the_limit_are_named_not_repeated(tmp_path, monkeypat
     one_page = len(runner.recap("002")) - len("Pages before this one, already translated: 001.") - 100
     monkeypatch.setattr(runner_module, "RECAP_CHARS", int(one_page * 2.5))  # room for two pages and a half
     text = runner.recap("005")
-    assert "Not repeated here (search_past_translations finds them): 001, 002." in text
+    assert "Earlier pages not repeated here (search_past_translations finds them): 001, 002." in text
     assert "Page 001 as translated" not in text and "Page 002 as translated" not in text
     assert text.index("Page 003 as translated") < text.index("Page 004 as translated")
     monkeypatch.setattr(runner_module, "RECAP_CHARS", 0)  # the last RECAP_PAGES always
     text = runner.recap("005")
-    assert "Not repeated here (search_past_translations finds them): 001, 002." in text
+    assert "Earlier pages not repeated here (search_past_translations finds them): 001, 002." in text
     assert "Page 003 as translated" in text and "Page 004 as translated" in text
 
 

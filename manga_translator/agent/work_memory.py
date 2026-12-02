@@ -23,12 +23,15 @@ nothing is copied.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import logging
 import os
 import re
+import threading
 import time
 import unicodedata
+from decimal import Decimal
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .store import AgentMemory, _read_json, normalize, write_json_atomic
@@ -59,9 +62,12 @@ def _counts(memory) -> Dict[str, int]:
 
 
 def chapter_order(name: str) -> List[object]:
-    """Sort key of a chapter folder: numbers by value, full-width digits too (``第３３話`` < ``第１００話``)."""
+    """Sort key of a chapter folder: numbers by value, full-width digits too (``第３３話`` < ``第１００話``),
+    and a number with a decimal part as one (``第27.5話`` after ``第27話``: split at the point, it came
+    before it, and an extra chapter missed the one before it) (audit 2026-12-02)."""
     text = unicodedata.normalize("NFKC", name).lower()
-    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", text)]
+    return [Decimal(part) if index % 2 else part
+            for index, part in enumerate(re.split(r"(\d+(?:\.\d+)?)", text))]
 
 
 class _Layer:
@@ -385,6 +391,47 @@ def _plain(text: Any) -> str:
     return str(text or "").replace("[BR]", "").replace("<br>", "").strip()
 
 
+_PARSED: Dict[str, Tuple[Tuple[int, int], List[Tuple[str, str]]]] = {}
+"""Page JSON path -> ((mtime_ns, size), its (source, translation) lines)."""
+_PARSED_LOCK = threading.Lock()
+_PARSED_MAX = 8000
+
+
+def _page_lines(path: str) -> Optional[List[Tuple[str, str]]]:
+    """(source, translation) of a page JSON's translated regions, parsed again only when the file
+    changed: a page's JSON holds its masks (about 250 KB), and each chapter's start parsed every earlier
+    chapter's pages twice (the synopses, then the search), seconds on the event loop (audit
+    2026-12-02). None when it cannot be read (another chapter's broken file is left as it is)."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    signature = (stat.st_mtime_ns, stat.st_size)
+    with _PARSED_LOCK:
+        cached = _PARSED.get(path)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    lines: List[Tuple[str, str]] = []
+    for entry in data.values() if isinstance(data, dict) else []:
+        for region in (entry.get("regions") or []) if isinstance(entry, dict) else []:
+            if not isinstance(region, dict):
+                continue
+            translation = _plain(region.get("translation"))
+            if translation:
+                source = region.get("text") or "".join(str(t) for t in region.get("texts") or [])
+                lines.append((_plain(source), translation))
+    with _PARSED_LOCK:
+        if len(_PARSED) >= _PARSED_MAX:
+            _PARSED.clear()
+        _PARSED[path] = (signature, lines)
+    return lines
+
+
 def chapter_translations(chapter_work_dir: str, name: str) -> List[Dict[str, Any]]:
     """The translations in a chapter's page JSON files, as the user left them, page by page."""
     folder = os.path.join(chapter_work_dir, "json")
@@ -394,20 +441,12 @@ def chapter_translations(chapter_work_dir: str, name: str) -> List[Dict[str, Any
         return []
     out: List[Dict[str, Any]] = []
     for file_name in files:
-        try:  # read only: another chapter's broken file is left as it is
-            with open(os.path.join(folder, file_name), "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, ValueError):
+        lines = _page_lines(os.path.join(folder, file_name))
+        if not lines:
             continue
         page = file_name[: -len("_translations.json")]
-        for entry in data.values() if isinstance(data, dict) else []:
-            for region in (entry.get("regions") or []) if isinstance(entry, dict) else []:
-                if not isinstance(region, dict):
-                    continue
-                translation = _plain(region.get("translation"))
-                if translation:
-                    source = region.get("text") or "".join(str(t) for t in region.get("texts") or [])
-                    out.append({"chapter": name, "page": page, "source": _plain(source), "translation": translation})
+        out += [{"chapter": name, "page": page, "source": source, "translation": translation}
+                for source, translation in lines]
     return out
 
 
@@ -420,6 +459,7 @@ class EarlierTranslations:
         self.work_dir, self.chapter_work_dir, self.prompt_name = work_dir, chapter_work_dir, prompt_name
         self.prompt_path = prompt_path
         self._entries: Optional[List[Dict[str, Any]]] = None
+        self._norms: Optional[List[Tuple[str, str]]] = None
 
     def entries(self) -> List[Dict[str, Any]]:
         if self._entries is None:
@@ -432,6 +472,17 @@ class EarlierTranslations:
             except Exception:
                 logger.warning("agent: the earlier chapters' translations could not be read", exc_info=True)
         return self._entries
+
+    def search(self, query: str, limit: int) -> List[Dict[str, Any]]:
+        """The entries whose source or translation holds ``query`` (normalized), the nearest chapter
+        first, at most ``limit``: each search normalized every line of every earlier chapter again and
+        went through all of them (audit 2026-12-02)."""
+        entries = self.entries()
+        if self._norms is None or len(self._norms) != len(entries):
+            self._norms = [(normalize(e.get("source") or ""), normalize(e.get("translation") or ""))
+                           for e in entries]
+        found = (e for e, (source, translation) in zip(entries, self._norms) if query in source or query in translation)
+        return list(itertools.islice(found, max(0, limit)))
 
 
 def bootstrap(work_dir: str, chapter_work_dir: str, prompt_name: str, prompt_path: str = "") -> List[str]:

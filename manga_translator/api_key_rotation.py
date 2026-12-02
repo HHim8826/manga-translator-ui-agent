@@ -342,6 +342,8 @@ class KeptAPIError(Exception):
 
     def __init__(self, error: BaseException):
         super().__init__(str(error or ""))
+        self.received = _now()
+        """When it came: a reset in N seconds counts from then (audit 2026-12-02)."""
         self.kind = type(error).__name__
         self.status_code = _extract_status_code(error)
         body = getattr(error, "body", None)

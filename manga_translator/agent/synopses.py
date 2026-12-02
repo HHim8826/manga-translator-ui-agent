@@ -239,17 +239,22 @@ async def update(client, settings, target_lang: str, work_dir: str, chapter_work
     store = Synopses(work_dir)
     known = store.load()
     work_name = os.path.basename(chapter_work_dir)
-    todo = []
     info: Dict[str, Any] = {"chapters": [name for name, _ in reversed(chapters)]}
-    for name, folder in chapters[:shown_count(known, chapters)]:
-        entries = chapter_translations(os.path.join(folder, work_name), name)
-        if not entries:
-            continue
-        fingerprint = _fingerprint(entries)
-        if store.current(store.find(known, name, folder), fingerprint, target_lang):
-            continue
-        todo.append((name, folder, fingerprint,
-                     chapter_text(entries, page_notes(os.path.join(folder, work_name)))))
+
+    def outdated() -> list:  # reads every earlier chapter's pages: off the event loop (audit 2026-12-02)
+        found = []
+        for name, folder in chapters[:shown_count(known, chapters)]:
+            entries = chapter_translations(os.path.join(folder, work_name), name)
+            if not entries:
+                continue
+            fingerprint = _fingerprint(entries)
+            if store.current(store.find(known, name, folder), fingerprint, target_lang):
+                continue
+            found.append((name, folder, fingerprint,
+                          chapter_text(entries, page_notes(os.path.join(folder, work_name)))))
+        return found
+
+    todo = await asyncio.to_thread(outdated)
     if todo:
         todo.sort(key=lambda item: chapter_order(item[0]))
         log(f"[Agent] Chapter synopses: writing {len(todo)} for the earlier chapters "

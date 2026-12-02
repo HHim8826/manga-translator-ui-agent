@@ -380,7 +380,12 @@ class PagePreview(QWidget):
         self.boxes_box = CheckBox(self)
         self.boxes_box.setChecked(True)
         self.boxes_box.stateChanged.connect(lambda *_: self._render())
+        # cut to its room (_fit_title), the whole of it in the tooltip: a chapter's name made it wider than
+        # the narrow layout's preview (audit 2026-12-02)
+        self.title_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         head.addWidget(self.title_label, 1)
+        # in the narrow layout "follow" was squeezed to its box alone (audit 2026-12-02)
+        self.follow_box.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         head.addWidget(self.follow_box)
         root.addLayout(head)
         self.stages = SegmentedWidget(self)
@@ -424,6 +429,26 @@ class PagePreview(QWidget):
             button.setToolTip(self._t(key))
             button.setAccessibleName(self._t(key))
         self._render()
+
+    def _set_title(self, text: str) -> None:
+        self._title = text
+        self.title_label.setToolTip(text)
+        self._fit_title()
+
+    def _fit_title(self) -> None:
+        text = getattr(self, "_title", "")
+        width = self.title_label.width()
+        if self.title_label.isVisible() and width > 20:  # the page's name is at the end: the middle goes
+            text = self.title_label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, width)
+        self.title_label.setText(text)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_title()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._fit_title()
 
     # --- data -------------------------------------------------------------------
     def reset(self) -> None:
@@ -540,13 +565,13 @@ class PagePreview(QWidget):
             if item is not None:
                 item.setEnabled(self.available(page, stage))
         if page is None:
-            self.title_label.setText(self._t("Agents Preview"))
+            self._set_title(self._t("Agents Preview"))
             self.path_label.setText("")
             self.canvas.set_content(None, message=self._t("Agents Preview Empty"))
             return
         stage = self.stage if self.available(page, self.stage) else ORIGINAL
         self.stages.setCurrentItem(stage)
-        self.title_label.setText(f"{self._t('Agents Preview')} · {self.label_for(page)}")
+        self._set_title(f"{self._t('Agents Preview')} · {self.label_for(page)}")
         info = self.pages.get(page, {})
         path = self.stage_path(page, stage)
         loaded = self.images.get(path)

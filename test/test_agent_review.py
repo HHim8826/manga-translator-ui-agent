@@ -290,7 +290,8 @@ def test_a_broken_sidecar_leaves_the_panel_empty(app, tmp_path):  # noqa: F811
     with open(store.sidecar_path("001"), "w", encoding="utf-8") as fh:
         fh.write('{"review_flags": [{"region": "x"}], "inpaint": {"units": {"1": {"box": "bad"}}}}')
     panel = _panel(image_path, regions)
-    assert panel.summary_label.text() == "Agent Review Empty"
+    # not "the AI Agent has not processed this page" (audit 2026-12-02)
+    assert panel.summary_label.text().startswith("Agent Review Invalid error=")
 
 
 # --- the editor's side ---------------------------------------------------------------

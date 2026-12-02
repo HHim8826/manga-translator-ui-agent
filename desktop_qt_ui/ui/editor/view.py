@@ -490,7 +490,21 @@ class EditorView(QWidget):
         self.left_segmented_widget.setItemText(
             self.LEFT_PROPERTY_ROUTE, self._t("Property Editor")
         )
-        self.left_segmented_widget.setItemText(self.LEFT_AGENT_ROUTE, self._t("AI Agent"))
+        self.left_segmented_widget.setItemText(self.LEFT_AGENT_ROUTE, self._agent_tab_title())
+
+    def _agent_tab_title(self) -> str:
+        """``AI Agent (3)``: the open page's flags still to check (audit 2026-12-02)."""
+        count = getattr(self, "_agent_flag_count", 0)
+        return self._t("AI Agent") + (f" ({count})" if count else "")
+
+    def _on_agent_flag_count(self, count: int) -> None:
+        self._agent_flag_count = int(count or 0)
+        if self.left_segmented_widget is not None:
+            self.left_segmented_widget.setItemText(self.LEFT_AGENT_ROUTE, self._agent_tab_title())
+
+    def show_agent_tab(self) -> None:
+        """Opened from the AI Agent page or the end of a run: what to check is in this tab."""
+        self._set_left_route(self.LEFT_AGENT_ROUTE)
 
     def refresh_ui_texts(self):
         """刷新所有UI文本（用于语言切换）"""
@@ -1009,6 +1023,7 @@ class EditorView(QWidget):
             (self.agent_review_panel.area_requested, self._show_agent_area),
             (self.agent_review_panel.restore_requested, self._restore_agent_region),
             (self.agent_review_panel.attempt_requested, self._use_agent_attempt),
+            (self.agent_review_panel.count_changed, self._on_agent_flag_count),
             (self.replace_all_button.clicked, self._on_replace_all_clicked),
             (self.add_files_button.clicked, self.logic.open_and_add_files),
             (self.add_folder_button.clicked, self.logic.open_and_add_folder),

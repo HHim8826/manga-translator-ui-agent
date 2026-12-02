@@ -25,6 +25,7 @@ serious ones go to the review list.
 from __future__ import annotations
 
 import difflib
+import functools
 import re
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
@@ -159,6 +160,10 @@ HUMAN_TEXT = {
                   "drawn_small": "渲染後字太小", "drawn_unlike": "和同頁相同的字大小不一",
                   "drawn_turned": "渲染後角度不符"},
         "none": "沒有發現問題",
+        "context_limit": "對話超過上限（{tokens} token），這頁沒有做完",
+        "step_limit": "做了 {steps} 步後停止，每個框都有譯文",
+        "step_limit_missing": "做了 {steps} 步後停止，{missing} 還沒有譯文（保留原文，沒有塗掉）",
+        "done_missing": "標成完成，但 {missing} 還沒有譯文（保留原文，沒有塗掉）",
     },
     "CHS": {
         "untranslated_kana": "译文里还有日文假名「{kana}」",
@@ -183,6 +188,10 @@ HUMAN_TEXT = {
                   "drawn_small": "渲染后字太小", "drawn_unlike": "和同页相同的字大小不一",
                   "drawn_turned": "渲染后角度不符"},
         "none": "没有发现问题",
+        "context_limit": "对话超过上限（{tokens} token），这页没有做完",
+        "step_limit": "做了 {steps} 步后停止，每个框都有译文",
+        "step_limit_missing": "做了 {steps} 步后停止，{missing} 还没有译文（保留原文，没有涂掉）",
+        "done_missing": "标成完成，但 {missing} 还没有译文（保留原文，没有涂掉）",
     },
     "ENG": {
         "untranslated_kana": "the translation still contains Japanese kana 「{kana}」",
@@ -208,6 +217,12 @@ HUMAN_TEXT = {
                   "overlap": "overlapping boxes", "drawn_large": "drawn too big", "drawn_small": "drawn too small",
                   "drawn_unlike": "unlike the same text on the page", "drawn_turned": "drawn at the wrong angle"},
         "none": "no issues found",
+        "context_limit": "context limit reached ({tokens} tokens)",
+        "step_limit": "stopped after {steps} steps; missing nothing",
+        "step_limit_missing": "stopped after {steps} steps; missing {missing} (kept as in the original: their "
+                              "text is not erased)",
+        "done_missing": "marked done with {missing} still without a translation (kept as in the original: "
+                        "their text is not erased)",
     },
 }
 
@@ -230,11 +245,18 @@ def agent_text(issue: Issue) -> str:
 
 
 # --- checks ---------------------------------------------------------------------
-def _alternatives(target: str) -> List[str]:
-    """``小迪梅（暱稱）`` / ``A/B``: any of the written forms counts."""
+@functools.lru_cache(maxsize=8192)
+def _alternatives(target: str) -> Tuple[str, ...]:
+    """``小迪梅（暱稱）`` / ``A/B``: any of the written forms counts. Kept: every box and every check
+    worked out every term of the work again (a page: 0.1-0.2 s with a few hundred) (audit 2026-12-02)."""
     plain = re.sub(r"[（(][^）)]*[）)]", "", target)
     parts = re.split(r"[/／|｜,，、]", plain)
-    return [normalize(p) for p in parts if normalize(p)]
+    return tuple(normalize(p) for p in parts if normalize(p))
+
+
+@functools.lru_cache(maxsize=8192)
+def _norm(text: str) -> str:
+    return normalize(text)
 
 
 def _work_terms_in(work_terms, src_norm: str) -> list:
@@ -242,7 +264,7 @@ def _work_terms_in(work_terms, src_norm: str) -> list:
     there (みゃー in みゃーさん) is left to the longer one."""
     found = {}
     for term in work_terms:
-        key = normalize(term.source)
+        key = _norm(term.source)
         if len(key) >= 2 and key in src_norm:
             found.setdefault(key, term)
     return [term for key, term in found.items()
@@ -258,14 +280,14 @@ def term_issues(region_id: int, source: str, translation: str, work_terms, memor
         return issues
     checked = set()
     for term in _work_terms_in(work_terms, src_norm):
-        checked.add(normalize(term.source))
+        checked.add(_norm(term.source))
         alternatives = [a for target in term.targets for a in _alternatives(target)]
         if alternatives and not any(a in tr_norm for a in alternatives):
             issues.append(Issue("glossary_mismatch", region_id,
                                 {"source": term.source, "target": " / ".join(term.targets)},
                                 WEIGHTS["glossary_mismatch"]))
     for entry in memory.glossary:
-        term = normalize(entry.get("source", ""))
+        term = _norm(entry.get("source", ""))
         if term in checked:
             continue
         alternatives = _alternatives(entry.get("target", ""))
@@ -273,7 +295,7 @@ def term_issues(region_id: int, source: str, translation: str, work_terms, memor
             issues.append(Issue("glossary_mismatch", region_id, {"source": entry["source"], "target": entry["target"]},
                                 WEIGHTS["glossary_mismatch"]))
     for name, info in memory.characters.items():
-        term = normalize(name)
+        term = _norm(name)
         alternatives = _alternatives(info.get("target_name", ""))
         if len(term) >= 2 and term in src_norm and alternatives and not any(a in tr_norm for a in alternatives):
             issues.append(Issue("character_mismatch", region_id,

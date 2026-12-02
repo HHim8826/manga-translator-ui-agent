@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
-from .store import AgentStore
+from .store import AgentStore, write_json_atomic
 from .store import page_stem
 
 logger = logging.getLogger("manga_translator.agent")
@@ -47,6 +47,10 @@ class Flag:
     """Where on the page (translator regions and inpaint areas)."""
     json_index: Optional[int] = None
     """The region's place in the JSON (proofread and font flags)."""
+    resolved: bool = False
+    """The user marked it dealt with in the editor's AI Agent tab: shown grey, not counted."""
+    index: int = -1
+    """Its place in the sidecar's ``review_flags``."""
 
 
 @dataclass
@@ -125,11 +129,18 @@ def flag_agent(flag: dict, side: dict) -> str:
     return "translator"
 
 
-def load(image_path: str) -> Optional[PageReview]:
-    """The page's review lists; None when the AI Agent has not worked on it."""
+def sidecar_file(image_path: str) -> str:
+    """Where the page's sidecar is (it may not be there)."""
+    return _store(image_path).sidecar_path(page_stem(image_path))
+
+
+def load(image_path: str, attempts: Optional[int] = None) -> Optional[PageReview]:
+    """The page's review lists; None when the AI Agent has not worked on it (or its sidecar is not
+    JSON: kept as ``.broken``). ``attempts``: reads of a file another program holds (the editor reads
+    once: the retries wait on its thread)."""
     store = _store(image_path)
     stem = page_stem(image_path)
-    side = store.load_sidecar(stem)
+    side = store.load_sidecar(stem) if attempts is None else store.load_sidecar(stem, attempts)
     if not isinstance(side, dict):
         return None
     regions = {r.get("id"): r for r in side.get("regions") or [] if isinstance(r, dict)}
@@ -143,13 +154,14 @@ def load(image_path: str) -> Optional[PageReview]:
                                chosen=int(entry.get("chosen") or 1), flagged=bool(entry.get("flagged")),
                                auto_fill=bool(entry.get("auto_fill")), attempts=attempts)
     flags = []
-    for raw in side.get("review_flags") or []:
+    for position, raw in enumerate(side.get("review_flags") or []):
         if not isinstance(raw, dict):
             continue
         agent = flag_agent(raw, side)
         number = raw.get("region")
         number = int(number) if isinstance(number, (int, float)) or str(number).isdigit() else None
-        flag = Flag(type=str(raw.get("type") or ""), reason=str(raw.get("reason") or ""), agent=agent, number=number)
+        flag = Flag(type=str(raw.get("type") or ""), reason=str(raw.get("reason") or ""), agent=agent, number=number,
+                    resolved=bool(raw.get("resolved")), index=position)
         if number is not None and agent == "translator" and number in regions:
             match = regions[number].get("match") or {}
             flag.center, flag.bbox = match.get("center"), _box(match.get("bbox"))
@@ -187,6 +199,30 @@ def load(image_path: str) -> Optional[PageReview]:
 
 
 # --- the editor's regions -----------------------------------------------------------
+def open_flags(flags: Sequence) -> int:
+    """The flags still to check: sidecar dicts or ``Flag``s the user has not marked dealt with."""
+    return sum(1 for f in flags if not (f.get("resolved") if isinstance(f, dict) else getattr(f, "resolved", False)))
+
+
+def set_resolved(review: PageReview, flag: Flag, resolved: bool) -> None:
+    """Mark ``flag`` dealt with (or not) in the page's sidecar: a list the user worked through kept
+    every item and its count for good, and only a paid check cleared it (audit 2026-12-02). Raises
+    when the sidecar changed since it was read (the AI Agent wrote the page again)."""
+    with open(review.sidecar_path, "r", encoding="utf-8") as fh:
+        side = json.load(fh)
+    raws = side.get("review_flags") if isinstance(side, dict) else None
+    raw = raws[flag.index] if isinstance(raws, list) and 0 <= flag.index < len(raws) else None
+    if not isinstance(raw, dict) or str(raw.get("type") or "") != flag.type or \
+            str(raw.get("reason") or "") != flag.reason:
+        raise ValueError("the AI Agent changed this page's review list since it was opened; open the page again")
+    if resolved:
+        raw["resolved"] = True
+    else:
+        raw.pop("resolved", None)
+    write_json_atomic(review.sidecar_path, side)
+    flag.resolved = bool(resolved)
+
+
 def region_bbox(region: dict, upright: bool = False) -> Optional[Box]:
     """The box around a region's lines. ``upright``: an editor (JSON) region, whose turned lines are
     saved upright about its ``center`` with the turn in ``angle``: the box of the lines as they lie on

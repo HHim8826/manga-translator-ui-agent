@@ -49,24 +49,29 @@ def quota_reset_seconds(error: BaseException, now: Optional[float] = None) -> Op
         seen.add(id(exc))
         text = str(exc)
         if getattr(exc, "status_code", None) == 429 or "429" in text:
+            # a 429 the key rotation kept (KeptAPIError) and raised again minutes later: "in N seconds"
+            # counts from when it came, or the reset was put that much later (audit 2026-12-02)
+            received = getattr(exc, "received", None)
+            ref = received if isinstance(received, (int, float)) and received <= now else now
+            lag = now - ref
             body = getattr(exc, "body", None)
             for values in (body, body.get("error") if isinstance(body, dict) else None):
-                found = _reset_from(values, now) if isinstance(values, dict) else None
+                found = _reset_from(values, ref) if isinstance(values, dict) else None
                 if found is not None:
-                    return max(0.0, found)
+                    return max(0.0, found - lag)
             headers = getattr(getattr(exc, "response", None), "headers", None)
             retry_after = headers.get("retry-after") if hasattr(headers, "get") else None
             if retry_after:
                 try:
-                    return max(0.0, float(retry_after))
+                    return max(0.0, float(retry_after) - lag)
                 except ValueError:
                     try:
                         return max(0.0, parsedate_to_datetime(retry_after).timestamp() - now)
                     except (TypeError, ValueError):
                         pass
-            found = _reset_from({m.group(1): m.group(2) for m in _RESET_TEXT.finditer(text)}, now)
+            found = _reset_from({m.group(1): m.group(2) for m in _RESET_TEXT.finditer(text)}, ref)
             if found is not None:
-                return max(0.0, found)
+                return max(0.0, found - lag)
         exc = exc.__cause__ or exc.__context__
     return None
 

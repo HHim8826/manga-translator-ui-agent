@@ -60,6 +60,8 @@ of a real work lost the thread: who was talking, what a line answered (2026-11-2
 RECAP_NOTES_CHARS = 3000
 """The page notes of the earlier pages the recap does not repeat, the newest first."""
 RECAP_NAMES = 30
+RECAP_STEP = 4
+"""The recap's first page moves this many pages at a time (``recap``)."""
 """Up to this many earlier pages are named one by one in the recap; more by the first and the last
 (a long chapter resent every name on every page)."""
 CONTEXT_IMAGE_SIDE = 1024
@@ -538,13 +540,20 @@ class AgentRunner:
                 break
             shown = len(earlier) - index
             if entries or note:
-                blocks.append(block)
+                blocks.append((index, block))
                 used += size
-        lines = ["Pages before this one, already translated: " + named(earlier) + ". Their translations "
-                 "are saved; use search_past_translations to see how something was translated before."]
-        left = earlier[:len(earlier) - shown]
+        # A page's request starts with the recap; it began with the list of every earlier page, one more
+        # on each page, and the oldest page shown changed on each page once the recap was full: no page
+        # shared the request's start with the one before, and none of it came from the API's cache
+        # (audit 2026-12-02). The list goes last, and the first page shown moves RECAP_STEP at a time.
+        start = len(earlier) - shown
+        if start:
+            start = min(-(-start // RECAP_STEP) * RECAP_STEP, len(earlier) - min(RECAP_PAGES, len(earlier)))
+        blocks = [block for index, block in blocks if index >= start]
+        lines: List[str] = []
+        left = earlier[:start]
         if left:
-            lines.append(f"Not repeated here (search_past_translations finds them): {named(left)}.")
+            lines.append(f"Earlier pages not repeated here (search_past_translations finds them): {named(left)}.")
             # what happens on them, the newest first within RECAP_NOTES_CHARS
             notes, size = [], 0
             for stem in reversed(left):
@@ -560,6 +569,8 @@ class AgentRunner:
                 lines += reversed(notes)
         for block in reversed(blocks):
             lines += block
+        lines.append("Pages before this one, already translated: " + named(earlier) + ". Their translations "
+                     "are saved; use search_past_translations to see how something was translated before.")
         return "\n".join(lines) + "\n\n"
 
     def compact(self, reason: str) -> None:
@@ -725,7 +736,7 @@ class AgentRunner:
             self.session.page_steps = step + 1
             reply = await self._complete(index)
             if reply.prompt_tokens > st.max_context_tokens:
-                doc.flag(None, "error", f"context limit reached ({reply.prompt_tokens} tokens)")
+                doc.flag(None, "error", self._human("context_limit", tokens=reply.prompt_tokens))
                 self.events.emit("flag", page=page, region=None, flag="error", reason="context limit")
                 break
             assistant = {"role": "assistant", "content": reply.content or None}
@@ -778,10 +789,8 @@ class AgentRunner:
         if not done and doc.status != "done":
             doc.status = "incomplete"
             missing = doc.missing()
-            reason = f"stopped after {self.session.page_steps} steps; missing " + \
-                     (", ".join(f"#{i}" for i in missing) or "nothing")
-            if missing:
-                reason += " (kept as in the original: their text is not erased)"
+            reason = self._human("step_limit_missing" if missing else "step_limit", steps=self.session.page_steps,
+                                 missing=", ".join(f"#{i}" for i in missing))
             doc.flag(None, "step_limit", reason)
             self.events.emit("flag", page=page, region=None, flag="step_limit", reason=reason)
         return self._finish_page(doc)
@@ -828,12 +837,18 @@ class AgentRunner:
         except OSError:
             logger.warning(f"agent: could not save the sidecar of {doc.stem}", exc_info=True)
 
+    def _human(self, key: str, **fields) -> str:
+        """A reason the program writes for the review list, in the target language like the agent's
+        (they were in English: the three of a page not finished) (audit 2026-12-02)."""
+        from .checks import human_language, human_text
+
+        return human_text(human_language(self.target_lang), key, **fields)
+
     def _finish_page(self, doc: PageDoc) -> Dict[str, Any]:
         missing = doc.missing()
         if doc.status == "done" and missing:  # a done page has nothing left without a translation
             doc.status = "incomplete"
-            reason = ("marked done with " + ", ".join(f"#{i}" for i in missing) + " still without a translation "
-                      "(kept as in the original: their text is not erased)")
+            reason = self._human("done_missing", missing=", ".join(f"#{i}" for i in missing))
             doc.flag(None, "other", reason)
             self.events.emit("flag", page=doc.stem, region=None, flag="other", reason=reason)
         if json_guard.taken(doc.json_path):  # saved in the editor while the agent worked on it
@@ -919,7 +934,8 @@ class AgentRunner:
                     # The failed page's half-finished turn must not leak into the next page.
                     self.history = [(i, m) for i, m in self.history if i != index]
                     if failures_in_a_row >= 3:
-                        self.events.emit("error", error="three pages failed in a row; stopping the run")
+                        self.events.emit("error", error="three pages failed in a row; stopping the run",
+                                         code="three_failed")
                         ended = "failed"
                         break
         except (AgentStopped, asyncio.CancelledError):

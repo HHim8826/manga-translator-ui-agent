@@ -843,5 +843,10 @@ def test_with_overwrite_off_a_run_leaves_out_the_pages_that_have_an_output_befor
                                              client=client, log=logs.append,
                                              agent_settings={"inpaint_review": False, "recall_pass": False}))
     assert translator.overwrite == [(True, ["001.png", "003.png"]), (False, ["001.png", "003.png"])]
-    assert results == ["ctx:001.png", "ctx:003.png"]
+    assert results[:2] == ["ctx:001.png", "ctx:003.png"]
+    # the page left out is reported as a translation reports it: the app's "all skipped" applies
+    # (audit 2026-12-02)
+    [kept] = results[2:]
+    assert kept.skipped and kept.success and kept.skip_reason == "existing_output"
+    assert kept.image_name == paths[1] and kept.output_path.endswith("002.png")
     assert any("Overwrite is off: 1 page(s)" in m and "002.png" in m for m in logs)

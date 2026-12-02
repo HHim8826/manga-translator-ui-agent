@@ -1389,6 +1389,10 @@ def _create_param_widgets(self, data, parent_layout, prefix=""):
                 widget.setMinimumWidth(180)
             
             if display_map:
+                if full_key.startswith("agent.") and value and value not in display_map:
+                    # set in config.json (reasoning_effort max, minimal): shown as it is, not as the first
+                    # choice ("the model's default") while it is sent (audit 2026-12-02)
+                    display_map = {**display_map, value: value}
                 widget.addItems(list(display_map.values()))
                 current_display_name = display_map.get(value) if value is not None else None
                 if current_display_name:

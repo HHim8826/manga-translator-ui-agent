@@ -349,8 +349,9 @@ def _execute(s: ProofSession, name: str, args: Dict[str, Any]):
         q = normalize(query)
         if not q:
             raise ProofError("query is required")
-        hits = [e for e in s.earlier.entries()
-                if q in normalize(e.get("source") or "") or q in normalize(e.get("translation") or "")][:SEARCH_HITS]
+        hits = s.earlier.search(q, SEARCH_HITS) if hasattr(s.earlier, "search") else \
+            [e for e in s.earlier.entries()
+             if q in normalize(e.get("source") or "") or q in normalize(e.get("translation") or "")][:SEARCH_HITS]
         if not hits:
             return "No match in the work's earlier chapters.", f"{_short(query, 20)}: 0", []
         lines = [f"{e.get('chapter')} {e.get('page')}: 「{_one_line(e.get('source') or '')}」 → "
@@ -514,6 +515,11 @@ class Proofreader:
                         text, summary, pictures = _execute(session, call.name, args)
                     except (ProofError, KeyError, TypeError, ValueError) as exc:
                         ok, text, summary = False, f"Error: {exc}", str(exc)[:80]
+                    except Exception as exc:  # a page file held by a sync, an image moved: this call
+                        # fails, the others and the other pages go on (audit 2026-12-02)
+                        logger.warning("agent: proofread %s failed", call.name, exc_info=True)
+                        ok, text, summary = False, f"Error: {type(exc).__name__}: {exc}", \
+                            f"{type(exc).__name__}: {exc}"[:80]
                 else:
                     text, summary = f"Error: {error}", error[:80]
                 if ok and call.name == "flag_for_review" and len(session.flags) > flags_before:

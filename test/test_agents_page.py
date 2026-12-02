@@ -262,8 +262,9 @@ def test_font_events(app):
     ])
     row = page.timeline.topLevelItem(0)
     assert row.text(2) == "Agents Fonts" and row.text(3) == "Agents Fonts Detail changed=2 unfixed=1"
-    assert row.text(4) == ("#5 → Noto Sans TC::Bold (Agents Fonts Missing chars=值); "
-                           "#2 → A (Agents Fonts Layout)")
+    # numbered like the editor, as the font check numbers them (audit 2026-12-02)
+    assert row.text(4) == ("Agent Result Editor Box n=5 → Noto Sans TC::Bold (Agents Fonts Missing chars=值); "
+                           "Agent Result Editor Box n=2 → A (Agents Fonts Layout)")
     assert row.data(0, Qt.ItemDataRole.UserRole + 1) is True
 
     # this version: only the missing characters come from another font; the styles are kept for the work
@@ -278,7 +279,8 @@ def test_font_events(app):
     ])
     row = page.timeline.topLevelItem(0)
     assert row.text(3) == "Agents Fonts Detail Borrowed borrowed=1 changed=1 unfixed=0"
-    assert row.text(4) == "#2 → A (Agents Fonts Layout); #4 Agents Fonts Fallback chars=值︒ font=Yu Mincho Light"
+    assert row.text(4) == ("Agent Result Editor Box n=2 → A (Agents Fonts Layout); "
+                           "Agent Result Editor Box n=4 Agents Fonts Fallback chars=值︒ font=Yu Mincho Light")
     assert row.data(0, Qt.ItemDataRole.UserRole + 1) is not True
     styles = page.timeline.topLevelItem(1)
     assert styles.text(2) == "Agents Font Styles"

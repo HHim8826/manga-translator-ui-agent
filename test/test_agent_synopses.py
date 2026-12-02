@@ -267,7 +267,7 @@ def test_each_page_leaves_a_note_for_the_later_pages(tmp_path, monkeypatch):
     events2.close()
     monkeypatch.setattr(runner_module, "RECAP_CHARS", 0)
     text = again.recap("004")
-    assert "Not repeated here (search_past_translations finds them): 001." in text
+    assert "Earlier pages not repeated here (search_past_translations finds them): 001." in text
     assert "What happens on them:\n- 001: 第1頁：Myaa 逛街。" in text
 
 

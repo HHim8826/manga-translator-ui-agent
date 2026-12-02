@@ -752,7 +752,9 @@ def search_past_translations(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
 
     hits = [p for p in s.past if matches(p)][:PAST_HITS]
     if s.earlier_chapters is not None and len(hits) < PAST_HITS:  # then the earlier chapters, the nearest first
-        hits += [p for p in s.earlier_chapters.entries() if matches(p)][:PAST_HITS - len(hits)]
+        earlier = s.earlier_chapters
+        hits += earlier.search(q, PAST_HITS - len(hits)) if hasattr(earlier, "search") else \
+            [p for p in earlier.entries() if matches(p)][:PAST_HITS - len(hits)]
     where = "this chapter" + (" and the work's earlier chapters" if s.earlier_chapters is not None else "")
     return ToolResult(text=json.dumps(hits, ensure_ascii=False) if hits else f"No earlier translation matches ({where}).",
                       summary=f"{_short(a.get('query', ''), 20)}: {len(hits)}")

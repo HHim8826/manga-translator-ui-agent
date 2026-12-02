@@ -42,7 +42,10 @@ from ui.status_colors import ERROR, MUTED, WARN, follow_theme
 from ui.status_colors import paint as paint_status
 
 from .agent_preview import PagePreview
-from .agent_results import flag_text, result_text
+from .agent_results import flag_text, region_label, result_text
+
+THREE_FAILED = "three pages failed in a row; stopping the run"
+"""The runner's error when three pages failed one after another (logs from before its ``code``)."""
 
 TOOL_KEYS = {
     "get_candidates": "Agent Tool get_candidates",
@@ -364,9 +367,15 @@ class AgentsPage(QWidget):
 
     def _show_subtitle(self) -> None:
         if self._viewing_log:
-            self.subtitle_label.setText(self._t("Agents Viewing Log", file=os.path.basename(self._viewing_log)))
+            chapters = [c for c in self._chapters.values() if c]
+            file = os.path.basename(self._viewing_log)
+            self.subtitle_label.setText(  # the file name is a time: the chapter says which (audit 2026-12-02)
+                self._t("Agents Viewing Log Chapter", chapter=self._t("Agent Result Separator").join(chapters),
+                        file=file) if chapters else self._t("Agents Viewing Log", file=file))
+            self.subtitle_label.setToolTip(self._viewing_log)
         else:
             self.subtitle_label.setText(self._t("Agents Page Subtitle"))
+            self.subtitle_label.setToolTip("")
 
     # --- actions --------------------------------------------------------------
     def set_task_running(self, running: bool) -> None:
@@ -432,6 +441,18 @@ class AgentsPage(QWidget):
         self.live_button.setVisible(bool(self._viewing_log and (self._live_events or self._agent_task)))
         self._update_stop()
 
+    def _listed_images(self) -> List[str]:
+        """The first pages of the translation list: after a restart the page shows nothing, and the run
+        log dialog opened in the app's folder (audit 2026-12-02)."""
+        listed = getattr(self, "listed_files", None)
+        try:
+            files = list(listed() if callable(listed) else [])[:20]
+        except Exception:
+            return []
+        # a folder of the list: its runs are in it (the path below takes the image's folder)
+        return [os.path.join(f, "_") if os.path.isdir(f) else f for f in files
+                if isinstance(f, str) and os.path.exists(f)]
+
     def _log_folder(self) -> str:
         """Where the run log dialog opens: the last log's folder, else the runs of the chapter shown."""
         if self._last_log_dir and os.path.isdir(self._last_log_dir):
@@ -439,7 +460,7 @@ class AgentsPage(QWidget):
         images = [info.get("image") for info in self.preview.pages.values() if info.get("image")]
         if self.preview.shown and self.preview.pages.get(self.preview.shown, {}).get("image"):
             images.insert(0, self.preview.pages[self.preview.shown]["image"])
-        for image in images:
+        for image in images + self._listed_images():
             runs = os.path.join(os.path.dirname(os.path.abspath(image)), "manga_translator_work", "agent", "runs")
             if os.path.isdir(runs):
                 return runs
@@ -677,14 +698,17 @@ class AgentsPage(QWidget):
             unfixed = int(event.get("unfixed") or 0)
             reasons = []
             for change in event.get("changes") or []:
+                # numbered like the editor (the JSON order), as its flag rows are; the translator's #7 is
+                # another box on most pages (audit 2026-12-02)
+                box = region_label(self._t, change.get("region"), "fonts")
                 if change.get("reason") == "fallback":  # the box keeps its font, a few characters come from another
-                    reasons.append(f"#{change.get('region')} " + self._t(
+                    reasons.append(f"{box} " + self._t(
                         "Agents Fonts Fallback", chars=change.get("missing", ""),
                         font=str(change.get("fallback") or "").replace("::", " ")))
                     continue
                 why = self._t("Agents Fonts Missing", chars=change["missing"]) if change.get("missing") else \
                     self._t("Agents Fonts Layout") if change.get("reason") == "layout" else ""
-                reasons.append(f"#{change.get('region')} → {change.get('to')}" + (f" ({why})" if why else ""))
+                reasons.append(f"{box} → {change.get('to')}" + (f" ({why})" if why else ""))
             counts = {"changed": event.get("changed", 0), "unfixed": unfixed}
             detail = self._t("Agents Fonts Detail Borrowed", borrowed=event["borrowed"], **counts) \
                 if event.get("borrowed") else self._t("Agents Fonts Detail", **counts)
@@ -775,6 +799,7 @@ class AgentsPage(QWidget):
                     self.status_label.setText(self._finished_status())
         elif kind == "error":
             error = str(event.get("error", ""))
+            three = event.get("code") == "three_failed" or error == THREE_FAILED
             if event.get("stage") == "preprocess":  # the agent left the page as it was before the run
                 error = self._t("Agent Error Preprocess", reason=error.split("preprocess failed: ", 1)[-1])
                 if page:
@@ -783,6 +808,12 @@ class AgentsPage(QWidget):
             if event.get("redo"):  # the step is written down: starting the chapter again offers to redo it
                 hint = self._t("Agents Redo Hint Resets", time=event["resets"]) if event.get("resets") else \
                     self._t("Agents Redo Hint")
+            elif three or (event.get("agent") in (None, "", "translator") and page
+                           and event.get("stage") != "preprocess"):
+                # the page stays as before the run: "only the unfinished pages" tries it again (audit 2026-12-02)
+                hint = self._t("Agents Error Retry Hint")
+            if three:
+                error = self._t("Agents Error Three Failed")
             row = self._add_row(event, self._t("Agents Error"), error, hint, problem=True)
             self._paint(row, ERROR)
             if event.get("agent") == "proofread":
@@ -852,6 +883,7 @@ class AgentsPage(QWidget):
     def _mark_stopped(self, run: str) -> None:
         """The user stopped the run: pages being worked on are stopped, the ones after never started."""
         self._stopped = True
+        self._stage = ""  # stopped in a stage (the synopses): not "ended before translating" (audit 2026-12-02)
         self._translating = self._proofreading = False
         for key in self._run_pages(run):
             state = self._pages[key].get("state")
@@ -976,6 +1008,7 @@ class AgentsPage(QWidget):
         self._stopped = self._failed = False
         self._page_filter = ALL_PAGES
         self._rendering.clear()
+        self._last_output = ""  # the chapter before's output folder is not this one's (audit 2026-12-02)
         self.preview.reset()
         self.preview.set_following(True)
         self._update_context(0)
@@ -1180,7 +1213,7 @@ class AgentsPage(QWidget):
 
     def _open_run_log(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, self._t("Agents Open Run Log"), self._log_folder(),
-                                              "Agent run log (*.jsonl)")
+                                              self._t("Agents Run Log Filter"))
         if path:
             self.open_run_log(path)
 
@@ -1196,3 +1229,4 @@ class AgentsPage(QWidget):
         self._show_subtitle()
         self._batch = None  # a log on its own, not the next chapter of the run shown now
         self.replay(events)
+        self._show_subtitle()  # with the log's chapter, known after its run_start

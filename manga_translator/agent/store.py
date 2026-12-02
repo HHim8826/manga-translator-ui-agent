@@ -52,13 +52,14 @@ READ_ATTEMPTS = 5
 READ_RETRY_SECONDS = 0.2
 
 
-def _read_json(path: str, default: Any) -> Any:
+def _read_json(path: str, default: Any, attempts: int = READ_ATTEMPTS) -> Any:
     """``path`` read as JSON; ``default`` when it is not there, or is not JSON (cut short by a power
     cut or a sync: one such file stopped the run or the window; it is kept as ``<path>.broken``)
     (review 2026-11-28 B18). A file another program holds for a moment (an antivirus scan, a sync) is
     read again a few times, then its error is raised: taken as empty, a caller that reads, changes and
     writes it back wrote it empty (review 2026-11-30 B3)."""
-    for attempt in range(1, READ_ATTEMPTS + 1):
+    attempts = max(1, int(attempts))
+    for attempt in range(1, attempts + 1):
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 return json.load(fh)
@@ -67,7 +68,7 @@ def _read_json(path: str, default: Any) -> Any:
         except ValueError as exc:
             return _broken(path, default, exc)
         except OSError:
-            if attempt == READ_ATTEMPTS:
+            if attempt == attempts:
                 raise
             time.sleep(READ_RETRY_SECONDS)
     return default
@@ -105,8 +106,8 @@ class AgentStore:
     def sidecar_path(self, stem: str) -> str:
         return os.path.join(self.pages_dir, f"{stem}.agent.json")
 
-    def load_sidecar(self, stem: str) -> Optional[dict]:
-        return _read_json(self.sidecar_path(stem), None)
+    def load_sidecar(self, stem: str, attempts: int = READ_ATTEMPTS) -> Optional[dict]:
+        return _read_json(self.sidecar_path(stem), None, attempts)
 
     def save_sidecar(self, stem: str, data: dict) -> None:
         write_json_atomic(self.sidecar_path(stem), {"version": SIDECAR_VERSION, **data})

@@ -389,8 +389,9 @@ def test_the_page_says_how_to_redo_a_step(app):  # noqa: F811
          "finished": False, "steps": 1, "note": "", "redo": True},
     ])
     rows = [page.timeline.topLevelItem(i) for i in range(page.timeline.topLevelItemCount())]
-    assert [r.text(4) for r in rows[-4:]] == ["Agents Redo Hint Resets time=13:05", "Agents Redo Hint", "",
-                                              "Agents Proofread Unfinished"]
+    # a page the translator failed on: "only the unfinished pages" tries it again (audit 2026-12-02)
+    assert [r.text(4) for r in rows[-4:]] == ["Agents Redo Hint Resets time=13:05", "Agents Redo Hint",
+                                              "Agents Error Retry Hint", "Agents Proofread Unfinished"]
 
     page = AgentsPage(_t)
     page.set_task_running(True)
