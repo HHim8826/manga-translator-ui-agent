@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import re
 import secrets
@@ -434,6 +435,64 @@ def iter_api_candidates(endpoints: tuple[APIEndpoint, ...], strategy: str) -> li
     return available
 
 
+def _check_cancelled(cancel_check: Optional[Callable[[], Any]]) -> None:
+    if cancel_check is not None and cancel_check():
+        raise asyncio.CancelledError("Task cancelled")
+
+
+async def _await_with_cancel_check(
+    awaitable: Awaitable[T],
+    cancel_check: Optional[Callable[[], Any]],
+    poll_interval: float = 0.2,
+) -> T:
+    if cancel_check is None:
+        return await awaitable
+
+    try:
+        _check_cancelled(cancel_check)
+    except BaseException:
+        if hasattr(awaitable, "close"):
+            awaitable.close()
+        raise
+
+    task = asyncio.ensure_future(awaitable)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=poll_interval)
+            if done:
+                return task.result()
+            _check_cancelled(cancel_check)
+    except BaseException:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                done, _ = await asyncio.wait({task}, timeout=poll_interval)
+                if done and not task.cancelled():
+                    task.exception()
+        raise
+
+
+async def _sleep_with_cancel_check(
+    seconds: float,
+    cancel_check: Optional[Callable[[], Any]],
+    poll_interval: float = 0.2,
+) -> None:
+    if seconds <= 0:
+        _check_cancelled(cancel_check)
+        return
+    if cancel_check is None:
+        await asyncio.sleep(seconds)
+        return
+
+    deadline = time.monotonic() + seconds
+    while True:
+        _check_cancelled(cancel_check)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        await asyncio.sleep(min(poll_interval, remaining))
+
+
 async def run_with_api_candidates(
     *,
     endpoints: tuple[APIEndpoint, ...],
@@ -445,12 +504,14 @@ async def run_with_api_candidates(
     runtime_config: Any = None,
     retry_attempts: int | None = None,
     on_candidate_error: Optional[Callable[[APIEndpoint, Exception], Awaitable[None]]] = None,
+    cancel_check: Optional[Callable[[], Any]] = None,
     retry_same: Optional[Callable[[Exception], bool]] = None,
     cooldown_for: Optional[Callable[[Exception], Optional[float]]] = None,
 ) -> T:
     """``retry_same(error)`` False: the same candidate is not tried again for that error (a usage limit
     that resets in minutes, a request the API rejects as it is). ``cooldown_for(error)``: how long a
     rate-limited candidate rests, when the error says (``record_api_failure``)."""
+    _check_cancelled(cancel_check)
     candidates = iter_api_candidates(endpoints, strategy)
     if not candidates:
         wait, _cause = _cooling_down(endpoints)
@@ -483,9 +544,10 @@ async def run_with_api_candidates(
     for candidate_index, endpoint in enumerate(candidates, start=1):
         candidate_attempt = 0
         while True:
+            _check_cancelled(cancel_check)
             candidate_attempt += 1
             try:
-                result = await operation(endpoint)
+                result = await _await_with_cancel_check(operation(endpoint), cancel_check)
                 record_api_success(endpoint)
                 return result
             except Exception as exc:
@@ -499,6 +561,8 @@ async def run_with_api_candidates(
                 if on_candidate_error is not None:
                     await on_candidate_error(endpoint, exc)
 
+                _check_cancelled(cancel_check)
+
                 if can_retry_same_candidate:
                     attempt_limit = "inf" if max_total_attempts == -1 else str(max_total_attempts)
                     logger.warning(
@@ -506,7 +570,7 @@ async def run_with_api_candidates(
                         f"attempt {candidate_attempt}/{attempt_limit}: "
                         f"{summarize_exception_message(exc)}. Retrying same API candidate..."
                     )
-                    await asyncio.sleep(min(1.0 * candidate_attempt, 3.0))
+                    await _sleep_with_cancel_check(min(1.0 * candidate_attempt, 3.0), cancel_check)
                     continue
 
                 record_api_failure(endpoint, exc, cooldown_for(exc) if cooldown_for is not None else None)
