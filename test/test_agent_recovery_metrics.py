@@ -77,6 +77,8 @@ def test_accounting_preserves_unknown_usage_and_counts_retries_once(tmp_path):
     assert counts["requests"] == 2 and counts["known"] == 1 and counts["retries"] == 1
     assert usage.verdict(counts) is None
     assert usage.verdict(usage.summarize([ok])) is True
+    almost = usage.summarize([dict(ok, prompt_tokens=1000000, cached_tokens=959999)])
+    assert usage.rate(almost) == "<96.00%" and usage.verdict(almost) is False
     miss = dict(ok, attempt_id="third", cached_tokens=0, prompt_tokens=1)
     assert usage.verdict(usage.summarize([ok, miss])) is False
 

@@ -148,7 +148,12 @@ def verdict(counts):
 
 def rate(counts, unknown="—"):
     p = counts["prompt_tokens"]
-    return f"{100 * counts['cached_tokens'] / p:.2f}%" if p else unknown
+    if not p:
+        return unknown
+    display = f"{100 * counts['cached_tokens'] / p:.2f}%"
+    if display == "96.00%" and counts["cached_tokens"] * 100 < 96 * p:
+        return "<96.00%"
+    return display
 
 
 def profile(events):
