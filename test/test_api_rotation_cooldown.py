@@ -75,7 +75,9 @@ def test_the_last_error_is_kept_without_its_request(monkeypatch):
     assert not hasattr(kept.response, "request") and kept.status_code == 429 and kept.kind == "RateLimitError"
     assert "429" in str(kept) and quota_reset_seconds(kept, now=kept.received) == 792
     assert quota_reset_seconds(kept, now=kept.received + 1) == 791
-    assert quota_reset_seconds(rotation.KeptAPIError(_limit(seconds=None, retry_after=30))) == 30
+    retry_after = rotation.KeptAPIError(_limit(seconds=None, retry_after=30))
+    assert quota_reset_seconds(retry_after, now=retry_after.received) == 30
+    assert quota_reset_seconds(retry_after, now=retry_after.received + 1) == 29
 
 
 def test_a_short_rate_limit_waits_for_the_endpoint(monkeypatch):
