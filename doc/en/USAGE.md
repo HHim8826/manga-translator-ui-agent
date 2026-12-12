@@ -10,6 +10,7 @@ The wording in this English guide follows the current Qt UI i18n strings from `d
 
 - [First Use](#first-use)
 - [Basic Operations](#basic-operations)
+- [AI Agent recovery and review](#ai-agent-recovery-and-review)
 - [Choosing a Translator](#choosing-a-translator)
 - [Common Settings](#common-settings)
 - [Visual Editing](#visual-editing)
@@ -173,6 +174,19 @@ After completion:
 
 - Results are saved automatically to the output directory
 - You can open them in `Editor View` for manual cleanup
+
+---
+
+## AI Agent recovery and review
+
+The AI Agent page tracks translation, proofreading, saved output and pending pages separately. A dash indicates missing page-level proofreading data. Use **Missing output** to filter pages without a saved result. Hover over a page for pending steps. In a narrow window, collapse the preview and select a row to read its full reason.
+
+- Start AI Agent again on the same chapter. **Retry output only** renders pending pages using the saved translations and leaves other steps pending. In direct CLI mode, run `python -m manga_translator local -i "chapter" --agent-render-only`. Use `--agent-redo` to repeat outstanding review steps, which may incur API charges. Neither option supports `--subprocess`.
+- Choose **Review work memory** and open the work’s `synopses.json`. Select one chapter, then save the edited synopsis or mark it for regeneration. The next run that reads this chapter as context may call the API to rebuild it.
+- **Compare runs** compares the current view with another JSONL file. Hover over the cache metrics for a breakdown by role. Missing usage limits the displayed rate to known requests. Verify complete coverage and translation quality when evaluating the 96% input-token cache target.
+- **Pages per conversation** defaults to 1 and is disabled in whole-chapter mode. A review sheet size of 0 keeps the original resolution. Sharing the review cache key within a chapter is off by default. Change one option at a time and compare identical pages.
+
+See the [handoff and acceptance checklist in Traditional Chinese](../HANDOFF_agents_2026-12-12.md).
 
 ---
 
