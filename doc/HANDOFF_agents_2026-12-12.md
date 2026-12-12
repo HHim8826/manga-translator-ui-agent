@@ -1,14 +1,15 @@
 # AI Agents 交接與驗收
 
-**2026-12-12 · Windows / Qt / CLI**　[審查與修正對照](REVIEW_agents_2026-12-12.md#delivery) · [中文使用指南](USAGE.md#ai-agent-续跑与检查) · [English guide](en/USAGE.md#ai-agent-recovery-and-review)
+**2026-12-13 更新 · Windows / Qt / CLI**　[審查與修正對照](REVIEW_agents_2026-12-12.md#delivery) · [中文使用指南](USAGE.md#ai-agent-续跑与检查) · [English guide](en/USAGE.md#ai-agent-recovery-and-review)
 
 ## 先看結論
 
-- **最新修訂**　[工具與三項追加修正](REVIEW_agents_2026-12-12.md#tools-review)包含多話草稿一次保存、壞日誌欄位處理與整批快取驗收。後續更新工具時，請同步檢查 [參數驗證](../manga_translator/agent/arguments.py)、模型可見規格、實作、事件與六語系名稱。
+- **最新修訂**　[局部重辨識、排版預覽與譯文比對](REVIEW_agents_2026-12-12.md#region-tools)已接入主翻譯流程與六語系桌面紀錄。三者皆由 Agent 按需使用，無須另開設定。
+- [工具與三項追加修正](REVIEW_agents_2026-12-12.md#tools-review)包含多話草稿一次保存、壞日誌欄位處理與整批快取驗收。後續更新工具時，請同步檢查 [參數驗證](../manga_translator/agent/arguments.py)、模型可見規格、實作、事件與六語系名稱。
 
 - 原有 10 個行為回歸案例已修復。合併範圍包括編輯器匯出、提示詞預覽、貼上檔案、拉丁文字行距與 API OCR。沒有替換模型或環境。
 - **還不能宣稱快取達 96%。** 歷史 16 份執行紀錄的加權命中率為 88.78%，最近四次為 82.79%。本次沒有使用私人金鑰或將作品送至外部服務。下一次驗收應從新版完整用量、真實 GPU 輸出及人工盲評開始。
-- 兩條分支沿用各自歷史。本機 `local/main` 從 `d15ee0b` 起，程式與指南到 `ee34406`。發布到 [HHim8826/manga-translator-ui-agent 的 agents 分支](https://github.com/HHim8826/manga-translator-ui-agent/tree/agents)，從 `d96d5a9` 起，程式與指南到 `4a34ef8`。報告與本文件在後續文件提交中。兩邊 README、既有設計稿、圖片及註解差異均保留。後續發布應在最新的 `agents` 基底整合所需提交，避免把本機私有開發資料一起推上去。
+- 兩條分支沿用各自歷史。本輪工具以本機 `83bb269` 和發布版 `4ae16a5` 為基底。首輪本機 `local/main` 從 `d15ee0b` 起，程式與指南到 `ee34406`。發布到 [HHim8826/manga-translator-ui-agent 的 agents 分支](https://github.com/HHim8826/manga-translator-ui-agent/tree/agents)，從 `d96d5a9` 起，程式與指南到 `4a34ef8`。報告與本文件在後續文件提交中。兩邊 README、既有設計稿、圖片及註解差異均保留。後續發布應在最新的 `agents` 基底整合所需提交，避免把本機私有開發資料一起推上去。
 
 ## 桌面操作與故障處理
 
@@ -43,6 +44,12 @@ python -m manga_translator local -i $chapter --agent-redo
 
 ## 工具維護與除錯
 
+[本次工具實作](../manga_translator/agent/diagnostics.py)由 [工作流程](../manga_translator/agent/workflow.py)提供本機引擎，[主翻譯流程](../manga_translator/agent/runner.py)決定可用工具。事件檔的 `tool_result` 可查 `ok`、`summary`、`images` 和本機執行時間 `elapsed_ms`。預覽圖片只傳給後續模型對話，不寫進事件檔。工具參數和摘要可能含原文與譯文，分享紀錄前請先去識別化。
+
+1. 辨識異常先區分 `local_ocr` 舊提示及 `retry_ocr` 新結果。新工具只讀取已安裝的 32px、48px 或 48px CTC。其他主引擎會改用本機 48px。缺權重、無字、超過 16 行或框線異常時，改用 `zoom` 檢視。請勿把工具失敗當作空白原文。
+2. `preview_render` 須在 `set_text` 後使用。停用渲染或本機渲染器不可用時，先查 `measure_bubble`。確認超框要看原圖氣泡，調整後再完頁。只在存疑時預覽，避免重複加入圖片。
+3. `compare_translation` 以 `before`、`after` 對照詞庫和角色名，`same_source` 最多列五筆。語氣可傳 `speaker` 查角色記憶。復原歷史僅限目前開啟的頁面，重新開啟後請用候選譯文與現稿比較。
+
 - 主翻譯工具新增只讀的 `check_page`。這個工具不附圖，也不做最終渲染檢查。按需呼叫即可。查看既有 OCR 用 `local_ocr`，需要放大重新讀圖用 `zoom`。
 - `finish_review` 回報 `unapplied mask` 時，先以 `inpaint_region` 產生對應候選，或用 `undo`、`pick_candidate` 回復。重試如果失敗，介面應保留上次可用候選。
 - 新增工具要檢查 `required`、`properties`、列舉和陣列項目，另寫成功、失敗和取消案例。共用驗證只實作目前使用的 JSON Schema 子集。新增其他型別或限制時，必須一併擴充驗證器。
@@ -50,9 +57,13 @@ python -m manga_translator local -i $chapter --agent-redo
 
 ## 離線驗證
 
-追加驗證共 **822 項通過**，涵蓋 47 個 Agents 測試檔及 14 個相關測試檔。本機整合副本耗時 146.27 秒，僅有既有的語系 API 棄用警告。使用合成頁面與離線替身，未執行付費模型或真實 CUDA 批次。
+2026-12-13 本機整合版離線回歸 **839 項通過**，共 48 個 Agents 測試檔與 14 個相關測試檔，耗時 148.61 秒。有一則既有的 `locale.getdefaultlocale()` 棄用警告。新增工具涵蓋 17 項案例。另依工具、桌面、排版的順序重跑三個測試檔，**65 項通過**，與 839 項範圍重疊。
 
-本輪加入[工具及桌面回歸測試](../test/test_agent_tool_integrity.py)和編輯器文字替換測試。以下第一輪數字保留供對照。
+新增[三個工具的測試](../test/test_agent_extra_tools.py)。局部重跑可在下方環境設定後執行 `python -B -m pytest -p no:cacheprovider -q test/test_agent_extra_tools.py test/test_agent_tool_integrity.py test/test_agent_render_check.py`。Qt 測試必須在實際排版前建立 QApplication，避免先建立的 QGuiApplication 無法支援後續桌面元件。另用合成圖在 CPU 驗證已安裝的 48px、48px CTC，兩者均讀出 `TEST`。未使用 32px 實體權重、付費 API、真實作品或 CUDA 批次。
+
+上一輪追加驗證共 **822 項通過**，涵蓋 47 個 Agents 測試檔及 14 個相關測試檔。本機整合副本耗時 146.27 秒，僅有既有的語系 API 棄用警告。使用合成頁面與離線替身，未執行付費模型或真實 CUDA 批次。
+
+上一輪加入[工具及桌面回歸測試](../test/test_agent_tool_integrity.py)和編輯器文字替換測試。以下第一輪數字保留供對照。
 
 - 本機整合版的 46 個 Agents 測試檔及 13 個相關測試檔共 **741 項通過**。發布分支在此基礎上重跑附件的 10 個原始案例，共 **751 項通過**，耗時 139.57 秒。附件與已納入測試目錄的 10 個案例重複計算，獨立案例數為 741。唯一警告是 `i18n_service.py` 使用已棄用的 `locale.getdefaultlocale()`。
 - 桌面使用合成事件及微軟正黑體，以 Qt 離屏模式測試 100%、125%、150% 縮放。繁中 1200 × 720、800 × 600、700 × 600 的時間軸可視高度分別為 411、253、237 px，最後一項已收合預覽。六語系編輯面板均可在測試字型下配置為 280 px。這些結果仍需實體顯示器、縮放及系統字型驗證。

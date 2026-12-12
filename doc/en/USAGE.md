@@ -186,6 +186,16 @@ The AI Agent page tracks translation, proofreading, saved output and pending pag
 - **Compare runs** compares the current view with another JSONL file. Hover over the cache metrics for a breakdown by role. Missing usage limits the displayed rate to known requests. Verify complete coverage and translation quality when evaluating the 96% input-token cache target. Partial reviews, failed output and redo logs are for diagnostics only.
 - **Pages per conversation** defaults to 1 and is disabled in whole-chapter mode. A review sheet size of 0 keeps the original resolution. Sharing the review cache key within a chapter is off by default. Change one option at a time and compare identical pages.
 
+### How the translation agent checks a region
+
+The agent can request these read-only checks when a region needs attention. The AI Agent timeline shows the region number and result.
+
+- **Retry local OCR** (`retry_ocr`) runs an installed 32px, 48px or 48px CTC model. Other configurations use local 48px. If weights are missing, the agent can zoom in. The existing `local_ocr` tool reads the stored hint.
+- **Preview typesetting** (`preview_render`) compares the source crop with the locally rendered draft and reports how far the ink extends beyond the source text box. The bubble may be larger. Check the exported page for the final result.
+- **Compare translations** (`compare_translation`) checks a candidate against the draft or the draft against a previous edit. It shows terminology and name conflicts, character voice notes and examples with the same source text.
+
+These checks run locally. Results and preview images enter later model requests and can increase usage.
+
 See the [handoff and acceptance checklist in Traditional Chinese](../HANDOFF_agents_2026-12-12.md).
 
 ---
