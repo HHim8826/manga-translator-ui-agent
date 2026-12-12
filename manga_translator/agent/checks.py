@@ -467,7 +467,7 @@ def overlap_issues(session: "AgentSession") -> List[Issue]:
     return issues
 
 
-def page_issues(session: "AgentSession") -> List[Issue]:
+def page_issues(session: "AgentSession", *, include_render: bool = True) -> List[Issue]:
     """Issues of the translated regions; on a page checked again, not of the user's locked regions.
     With them the sizes the render draws (``render_check``), measured by the runner just before."""
     issues: List[Issue] = []
@@ -475,7 +475,8 @@ def page_issues(session: "AgentSession") -> List[Issue]:
         if region.translation and not region.skipped and not region.locked:
             issues.extend(region_issues(session, region))
     issues.extend(overlap_issues(session))
-    issues.extend(getattr(session, "render_issues", None) or [])
+    if include_render:
+        issues.extend(getattr(session, "render_issues", None) or [])
     return issues
 
 

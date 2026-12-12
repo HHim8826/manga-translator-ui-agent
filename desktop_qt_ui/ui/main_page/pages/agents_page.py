@@ -73,6 +73,7 @@ TOOL_KEYS = {
     "search_past_translations": "Agent Tool search_past_translations",
     "flag_for_review": "Agent Tool flag_for_review",
     "mark_page_done": "Agent Tool mark_page_done",
+    "check_page": "Agent Tool check_page",
     "budget_status": "Agent Tool budget_status",
     "undo": "Agent Tool undo",
     "view_region": "Agent Tool view_region",
@@ -174,6 +175,7 @@ class AgentsPage(QWidget):
         self._attempts = {}
         self._pending_steps = {}
         self._milestones = []
+        self._damaged_log = False
         """Model requests of every agent: translator and recall, inpaint review, proofreading."""
         self._rendering: Dict[str, int] = {}
         self._unrendered = 0
@@ -580,9 +582,12 @@ class AgentsPage(QWidget):
         kind = event.get("type")
         self._consume(event)
         if kind in ("run_start", "page_start", "page_done", "proofread_done", "inpaint_done",
-                    "flag", "run_end", "render_done", "stopped"):
+                    "flag", "run_end", "render_done", "stopped", "error", "inpaint_start",
+                    "proofread_start", "pending_steps", "render_start"):
             self._milestones.append({k: event[k] for k in
-                                     ("type", "ts", "run", "chapter", "pages", "page", "flags", "result")
+                                     ("type", "ts", "run", "chapter", "pages", "page", "flags", "result",
+                                      "stems", "status", "missing", "reason", "done", "total", "redo", "revise",
+                                      "finished", "pending", "steps", "skipped")
                                      if k in event})
         if kind in ("proofread_done", "page_done", "render_done", "render_start", "run_end", "run_start", "pending_steps",
                     "api_attempt", "stopped", "error") and not self._replaying:
@@ -987,7 +992,7 @@ class AgentsPage(QWidget):
         if not any(info.get("state") == "inpainting" for info in self._pages.values()):
             self.status_label.setText(self._finished_status())
 
-    def replay(self, events: List[dict]) -> None:
+    def replay(self, events: List[dict], *, invalid=None) -> None:
         """Many events at once (an old run log, back to the current run). The timeline does not follow
         or repaint each row: it ends at the bottom when it was there or the events started a new run,
         as row by row (1,000 rows took about 0.75 s, mostly scrolling to each one)."""
@@ -995,8 +1000,13 @@ class AgentsPage(QWidget):
         self._replaying, self._replay_reset = True, False
         self.timeline.setUpdatesEnabled(False)
         try:
-            for event in events:
-                self._handle(event)
+            for index, event in enumerate(events, 1):
+                try:
+                    self._handle(event)
+                except (TypeError, ValueError, KeyError, AttributeError, IndexError, OverflowError):
+                    if invalid is None or event.get("type") == "run_start":
+                        raise
+                    invalid.append(index)
         finally:
             self._replaying = False
             self.timeline.setUpdatesEnabled(True)
@@ -1091,6 +1101,7 @@ class AgentsPage(QWidget):
         self._attempts = {}
         self._pending_steps = {}
         self._milestones = []
+        self._damaged_log = False
         self._unrendered = 0
         self._render_skipped = self._render_failed = 0
         self._stopped = self._failed = False
@@ -1229,6 +1240,7 @@ class AgentsPage(QWidget):
         self.cache_label.setToolTip("\n".join(rows) or unknown)
 
     def _review_memory(self):
+        from PyQt6.QtCore import QSignalBlocker
         from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QPlainTextEdit, QComboBox, QMessageBox
         from manga_translator.agent.synopses import Synopses, SYNOPSES
         from manga_translator.agent.work_memory import _layers, _where
@@ -1258,41 +1270,58 @@ class AgentsPage(QWidget):
         text = QPlainTextEdit(dialog)
         layout.addWidget(text)
         drafts = {}
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
+        save_button.setText(self._t("Agents Save Drafts"))
+        rebuild = buttons.addButton(self._t("Agents Rebuild Synopsis"), QDialogButtonBox.ButtonRole.ActionRole)
+        rebuild.setToolTip(self._t("Agents Rebuild Hint"))
+        buttons.rejected.connect(dialog.reject)
+
         def load():
             key = choices.currentData()
             source.setPlainText(json.dumps(layers.get(key, {}), ensure_ascii=False, indent=2))
-            text.setPlainText(drafts.get(key, known[key]["synopsis"]))
+            with QSignalBlocker(text):
+                text.setPlainText(drafts.get(key, known[key]["synopsis"]))
+
         def remember():
-            drafts[choices.currentData()] = text.toPlainText()
-        choices.currentIndexChanged.connect(load)
-        text.textChanged.connect(remember)
-        load()
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        buttons.rejected.connect(dialog.reject)
-        def save(regenerate=False):
             key = choices.currentData()
+            value = text.toPlainText()
+            if value == known[key]["synopsis"]:
+                drafts.pop(key, None)
+            else:
+                drafts[key] = value
+            # Regeneration closes this dialog. Never silently discard another chapter's draft.
+            rebuild.setEnabled(not drafts)
+
+        def save(regenerate=False):
+            if regenerate and drafts:
+                return
+            edits = {choices.currentData(): None} if regenerate else drafts
             try:
-                store.correct(key, known[key], None if regenerate else text.toPlainText())
+                store.correct_many({key: (known[key], value) for key, value in edits.items()})
             except (OSError, ValueError, TimeoutError) as exc:
                 QMessageBox.warning(dialog, title, str(exc))
                 return
             dialog.accept()
+
+        choices.currentIndexChanged.connect(load)
+        text.textChanged.connect(remember)
+        load()
         buttons.accepted.connect(save)
-        rebuild = buttons.addButton(self._t("Agents Rebuild Synopsis"), QDialogButtonBox.ButtonRole.ActionRole)
         rebuild.clicked.connect(lambda: save(True))
         layout.addWidget(buttons)
         dialog.exec()
 
     def _compare_runs(self):
         from PyQt6.QtWidgets import QMessageBox
-        from manga_translator.agent.usage import profile, rate, summarize
+        from manga_translator.agent.usage import profile, rate, summarize, verdict, workflow_issues
         path, _ = QFileDialog.getOpenFileName(self, self._t("Agents Compare"), self._log_folder(),
                                               self._t("Agents Run Log Filter"))
         if not path:
             return
         invalid = []
         try:
-            events = agent_events.read_events(path, invalid=invalid)
+            events = agent_events.read_replay(path, invalid)
         except OSError as exc:
             self.status_label.setText(str(exc))
             return
@@ -1301,14 +1330,20 @@ class AgentsPage(QWidget):
             self.status_label.setText(self._t("Agents Bad Log"))
             return
         report = []
-        if invalid or not any(e["type"] == "run_end" for e in events):
+        if invalid or self._damaged_log:
             report.append(self._t("Agents Partial Log"))
         if a["names"] != b["names"]:
             report.append(self._t("Agents Different Pages"))
-        for name, attempts, stats in (("A", self._attempts.values(), a),
-                                      ("B · " + os.path.basename(path), events, b)):
+        for name, attempts, stats, stages, damaged in (
+                ("A", self._attempts.values(), a, self._milestones, self._damaged_log),
+                ("B · " + os.path.basename(path), events, b, events, bool(invalid))):
             n = len(stats["names"])
             counts = summarize(attempts)
+            by_run = {}
+            for event in stages:
+                by_run.setdefault(event.get("run"), []).append(event)
+            if damaged or verdict(counts) is None or any(workflow_issues(run) for run in by_run.values()):
+                name += " · " + self._t("Agents Unverified Run")
             report.append(name + "\n" + self._t(
                 "Agents Cache", rate=rate(counts, self._t("Agents No Usage")),
                 known=counts["known"], total=counts["requests"],
@@ -1447,11 +1482,8 @@ class AgentsPage(QWidget):
         """Show an old run; live events of a run going on meanwhile are kept for "back to the current run"."""
         try:
             invalid = []
-            events = agent_events.read_events(path, invalid=invalid)
-            header = next((event for event in events if event.get("type") != "api_attempt"), None)
-            if (not header or header.get("type") != "run_start"
-                    or not isinstance(header.get("pages"), list)
-                    or not all(isinstance(name, str) for name in header["pages"])):
+            events = agent_events.read_replay(path, invalid)
+            if not events:
                 self.status_label.setText(self._t("Agents Bad Log"))
                 return
         except OSError as exc:
@@ -1461,7 +1493,8 @@ class AgentsPage(QWidget):
         self._viewing_log = path
         self._show_subtitle()
         self._batch = None  # a log on its own, not the next chapter of the run shown now
-        self.replay(events)
+        self.replay(events, invalid=invalid)
+        self._damaged_log = bool(invalid)
         self._show_subtitle()  # with the log's chapter, known after its run_start
         if invalid or not any(event["type"] in ("run_end", "stopped") for event in events):
             self.status_label.setText(self._t("Agents Partial Log"))

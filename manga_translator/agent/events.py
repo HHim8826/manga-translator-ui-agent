@@ -100,3 +100,98 @@ def read_events(path: str, *, invalid=None) -> List[Dict[str, Any]]:
                 continue
             events.append(item)
     return events
+
+
+def _replayable(event: dict) -> bool:
+    """Validate fields consumed by Qt. Preserve optional fields from older logs."""
+    import math
+
+    kind = event["type"]
+    for key in ("ts", "run", "agent", "page", "tool", "reason", "status", "image", "inpainted", "output"):
+        if event.get(key) is not None and not isinstance(event[key], str):
+            return False
+
+    def counts(obj, keys):
+        return isinstance(obj, dict) and all(obj.get(k) is None or
+            (type(obj[k]) is int and 0 <= obj[k] < 2**63) for k in keys)
+
+    if not counts(event, ("flags", "flagged", "filled", "unfixed", "total", "done", "prompt_tokens", "limit")):
+        return False
+    confidence = event.get("confidence")
+    if confidence is not None and (type(confidence) not in (int, float)
+                                   or not 0 <= confidence <= 1 or not math.isfinite(confidence)):
+        return False
+    if event.get("memory") is not None and not isinstance(event["memory"], dict):
+        return False
+    if kind == "run_start":
+        names = event.get("pages")
+        if not isinstance(names, list) or not all(isinstance(x, str) for x in names):
+            return False
+        stems = event.get("stems")
+        if stems is not None and (not isinstance(stems, list) or len(stems) != len(names)
+                                  or not all(isinstance(x, str) for x in stems)):
+            return False
+        redo = event.get("redo")
+        if isinstance(redo, dict) and not counts(redo, ("inpaint_review", "proofread", "render")):
+            return False
+        info = event.get("synopses")
+        if isinstance(info, dict):
+            if not counts(info.get("usage") or {}, ("prompt_tokens", "completion_tokens", "requests")):
+                return False
+            if any(not isinstance(info.get(k) or [], list) for k in ("chapters", "written", "failed")):
+                return False
+        seeded = event.get("work_memory")
+        if isinstance(seeded, dict):
+            sources = seeded.get("from") or []
+            if not isinstance(sources, list) or not all(isinstance(x, str) for x in sources):
+                return False
+    if kind == "page_start" and (event.get("index", 0) is None or not counts(event, ("index",))):
+        return False
+    if kind == "run_end" and not counts(event.get("totals") or {}, ("requests", "recall_requests")):
+        return False
+    if kind in ("render_start", "run_end") and not counts(event, ("pages",)):
+        return False
+    if kind == "pending_steps" or "pending" in event:
+        pending = event.get("steps") if kind == "pending_steps" else event.get("pending")
+        if not isinstance(pending, dict) or not all(
+                isinstance(pages, list) and all(isinstance(p, str) for p in pages)
+                for pages in pending.values()):
+            return False
+    if kind == "render_start" and not isinstance(event.get("skipped") or {}, dict):
+        return False
+    if kind == "font_styles" and not isinstance(event.get("styles") or {}, dict):
+        return False
+    if kind == "api_attempt" and not (isinstance(event.get("attempt_id"), str) and event["attempt_id"]):
+        return False
+    field = {"work_glossary": "added", "fonts": "changes", "render_check": "issues"}.get(kind)
+    if field:
+        items = event.get(field) or []
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            return False
+        if kind == "render_check" and not all(counts(item, ("region",)) for item in items):
+            return False
+    return True
+
+
+def read_replay(path, invalid):
+    """A replay is one chapter. Reject ambiguous headers before replacing the current view."""
+    rows = read_events(path, invalid=invalid)
+    headers = [e for e in rows if e["type"] == "run_start"]
+    if len(headers) != 1 or not _replayable(headers[0]):
+        return []
+    header = headers[0]
+    if next((e for e in rows if e["type"] != "api_attempt"), None) is not header:
+        return []
+    clean = []
+    attempts = set()
+    for index, event in enumerate(rows, 1):
+        if not _replayable(event) or event.get("run") != header.get("run"):
+            invalid.append(index)
+            continue
+        if event["type"] == "api_attempt":
+            if event["attempt_id"] in attempts:
+                invalid.append(index)
+                continue
+            attempts.add(event["attempt_id"])
+        clean.append(event)
+    return clean

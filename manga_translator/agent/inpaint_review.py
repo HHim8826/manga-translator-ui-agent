@@ -14,6 +14,7 @@ candidate, and the inpaint score lowers the page confidence.
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import inspect
 import json
@@ -409,6 +410,14 @@ def note_area(s: ReviewSession, a: Dict[str, Any]) -> ToolResult:
 
 
 def finish_review(s: ReviewSession, a: Dict[str, Any]) -> ToolResult:
+    # composite() saves only chosen attempts. A work mask has no corresponding
+    # image until it has been inpainted, so finishing now would lose the edit.
+    pending = [f"#{u.id}" for u in s.page.units if u.history and not np.array_equal(u.work, u.current.mask)]
+    if pending:
+        ids = ", ".join(pending)
+        return ToolResult(text=f"Not finished: unapplied mask edits in {ids}. Use inpaint_region to apply "
+                          "each mask, undo the edits or pick_candidate to keep an existing attempt.",
+                          ok=False, summary=f"unapplied mask: {ids}")
     left = [u for u in s.page.units if u.current.residual and not u.flagged]
     if left and not s.finish_warned:
         s.finish_warned = True
@@ -469,7 +478,7 @@ def review_tools(methods: List[str]) -> List[Tool]:
         Tool("note_area", "A note on an area that is fine but worth a glance (erased on a face, across a panel "
              "border, over large screentone): kept with the page, not put on the review list.",
              _obj({"id": uid, "note": {"type": "string"}}, ["id", "note"]), note_area, writes=True),
-        Tool("finish_review", "Finish the review of this page.",
+        Tool("finish_review", "Finish the review after applying or reverting all pending mask edits.",
              _obj({"note": {"type": "string", "description": "Anything the human should know"}}, []),
              finish_review, writes=True),
     ]
@@ -480,12 +489,29 @@ class AsyncToolRegistry(ToolRegistry):
         tool, args, error = self.prepare(name, raw_args)
         if error is not None:
             return error
+        session = self.session
+        unit = None
+        # Inpaint edits replace arrays and append attempts. Snapshot only the affected
+        # unit and its lists, never the page image or model backend.
+        flags = len(session.flags)
+        kept_out = getattr(session.page, "kept_out", 0)
         try:
-            result = tool.handler(self.session, args)
+            if args.get("id") is not None:
+                unit = session.page.unit(args["id"])
+                before = {k: list(v) if isinstance(v, list) else v for k, v in vars(unit).items()}
+            result = tool.handler(session, args)
             if inspect.isawaitable(result):
                 result = await result
             return result
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
+            if unit is not None:
+                # Failed and cancelled calls must not silently select an unchecked patch.
+                vars(unit).clear()
+                vars(unit).update(before)
+            del session.flags[flags:]
+            session.page.kept_out = kept_out
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             return self.failure(name, exc)
 
 
@@ -607,10 +633,10 @@ class InpaintReviewer:
             for call in reply.tool_calls:
                 try:
                     args = json.loads(call.arguments or "{}")
-                except json.JSONDecodeError:
-                    args = {"_raw": call.arguments}
+                except (ValueError, TypeError, RecursionError):
+                    args = {"_raw": str(call.arguments)[:300]}
                 self.events.emit("tool_call", page=stem, agent="inpaint", tool=call.name, args=_compact_args(args),
-                                 reason=args.get("reason", "") if isinstance(args, dict) else "")
+                                 reason=str(args.get("reason") or "") if isinstance(args, dict) else "")
                 if session.finished:
                     self.events.emit("tool_result", page=stem, agent="inpaint", tool=call.name,
                                      ok=False, summary="Not run: finish_review already completed", images=0)

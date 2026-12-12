@@ -1,6 +1,6 @@
 """Tools the agent calls, M2 subset.
 
-Reading: get_candidates, zoom, get_neighbors, local_ocr, measure_bubble
+Reading: check_page, get_candidates, zoom, get_neighbors, local_ocr, measure_bubble
 Structure: add_region, merge_regions, split_region, fit_region, skip_region, note_region, set_reading_order,
            link_regions
 Text: set_text, set_line_breaks, set_font_style
@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, List, Optional
 import cv2
 import numpy as np
 
-from . import checks, images
+from . import arguments, checks, images
 from .page import BREAK, CATEGORIES, FLAG_TYPES, PageDoc, Region, RegionError, line_groups, needs_break
 from .notes import (COVERS, NEAR, bracketed, covered_text, flat_ground, free_boxes, gap, place_in_box, place_note,
                     usual_size)
@@ -218,6 +218,18 @@ def _short(text: str, limit: int = 40) -> str:
 
 
 # --- reading ------------------------------------------------------------------
+def check_page(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
+    """Text only, without advancing the finish handshake or reusing stale render checks."""
+    regions = list(s.doc.active_regions())
+    missing = s.doc.missing()
+    issues = checks.page_issues(s, include_render=False)
+    result = {"missing": missing, "locked": [r.id for r in regions if r.locked],
+              "skipped": [r.id for r in regions if r.skipped], "flags": len(s.doc.flags),
+              "issues": [checks.agent_text(i) for i in issues[:12]], "issue_count": len(issues)}
+    return ToolResult(text=json.dumps(result, ensure_ascii=False),
+                      summary=f"{len(missing)} pending, {len(issues)} checks, {len(s.doc.flags)} flags")
+
+
 def get_candidates(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
     url, shown = images.page_url(images.draw_marks(s.page_image, s.marks()), s.settings.page_image_max_side)
     return ToolResult(
@@ -853,7 +865,7 @@ TOOLS: List[Tool] = [
          zoom),
     Tool("get_neighbors", "Thumbnails of the previous and next pages, for spreads and dialogue that continues.",
          _obj({"range": {"type": "integer", "description": "1 or 2"}}, []), get_neighbors),
-    Tool("local_ocr", "The local OCR model's reading of a region. A weak hint only: it is often wrong on handwriting.",
+    Tool("local_ocr", "Read the stored OCR hint without rerunning recognition. Often wrong on handwriting.",
          _obj({"id": ID}, ["id"]), local_ocr),
     Tool("measure_bubble", "Size of a region's text box and roughly how many characters fit.",
          _obj({"id": ID}, ["id"]), measure_bubble),
@@ -989,6 +1001,9 @@ TOOLS: List[Tool] = [
                    "chapter's synopsis.")},
                "note": {"type": "string", "description": "Anything the human should know about this page"}},
               ["confidence"]), mark_page_done, writes=True),
+    Tool("check_page", "Optional text-only progress and static checks: missing, locked and skipped IDs, flags "
+         "and up to 12 issues. Does not finish the page or render it. Use only if uncertain.",
+         _obj({}, []), check_page),
     Tool("budget_status", "Context size and steps used on this page.", _obj({}, []), budget_status),
     Tool("undo", "Undo the last change of the regions on this page (flag_for_review entries stay).", _obj({}, []), undo,
          writes=True),
@@ -998,7 +1013,7 @@ TOOLS: List[Tool] = [
 class ToolRegistry:
     def __init__(self, session: AgentSession, tools: Optional[List[Tool]] = None):
         self.session = session
-        self.tools = {t.name: t for t in (tools or TOOLS)}
+        self.tools = {t.name: t for t in (TOOLS if tools is None else tools)}
 
     def schemas(self) -> List[Dict[str, Any]]:
         return [{"type": "function", "function": {"name": t.name, "description": t.description,
@@ -1012,23 +1027,18 @@ class ToolRegistry:
                 text=f"Error: there is no tool named {name!r}. Available: {', '.join(self.tools)}.",
                 ok=False, summary="unknown tool")
         try:
-            args = raw_args if isinstance(raw_args, dict) else json.loads(raw_args or "{}")
-        except json.JSONDecodeError as exc:
-            return None, None, ToolResult(text=f"Error: arguments are not valid JSON ({exc}).", ok=False,
-                                          summary="bad JSON")
-        if not isinstance(args, dict):
-            return None, None, ToolResult(text="Error: arguments must be a JSON object.", ok=False,
-                                          summary="bad arguments")
-        missing = [p for p in tool.parameters.get("required", []) if args.get(p) in (None, "")]
-        if missing:
-            return None, None, ToolResult(text=f"Error: missing required argument(s): {', '.join(missing)}.",
-                                          ok=False, summary="missing " + ", ".join(missing))
+            args = arguments.parse(raw_args)
+            # Some compatible models serialize an otherwise valid score as "0.7".
+            if isinstance(args.get("confidence"), str):
+                try:
+                    args = {**args, "confidence": float(args["confidence"])}
+                except ValueError:
+                    raise ValueError("confidence must be a number from 0 to 1") from None
+            arguments.validate(args, tool.parameters)
+        except ValueError as exc:
+            return None, None, ToolResult(text=f"Error: {exc}.", ok=False, summary=str(exc)[:100])
         if self.session.doc is None and name not in ("glossary_search", "character_get", "story_summary_get"):
             return None, None, ToolResult(text="Error: no page is open.", ok=False, summary="no page")
-        for key in ("reason", "ruby", "source_text", "translation", "style", "category"):
-            if key in args and not isinstance(args[key], str):
-                return None, None, ToolResult(text=f"Error: {key} must be a string.", ok=False,
-                                              summary=f"invalid {key}")
         return tool, args, None
 
     @staticmethod
@@ -1049,7 +1059,9 @@ class ToolRegistry:
         snapshot = None
         if tool.writes and doc is not None:
             # Page edits can touch notes, order and undo history together.
-            snapshot = copy.deepcopy(vars(doc))
+            # Undo entries are immutable snapshots. Copy the stack, never its older region trees.
+            snapshot = {k: (list(v) if k == "_history" else v if k == "page_data" else copy.deepcopy(v))
+                        for k, v in vars(doc).items()}
         try:
             return tool.handler(self.session, args)
         except Exception as exc:

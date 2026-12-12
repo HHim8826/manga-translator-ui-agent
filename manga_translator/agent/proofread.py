@@ -16,7 +16,7 @@ import os
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 from ..utils.textblock import saved_lines_to_page
-from . import checks, images, json_guard
+from . import arguments, checks, images, json_guard
 from .events import EventLog
 from .notes import bracketed
 from .page import BREAK, NOTED, Centers, Region, needs_break, text_length, with_breaks
@@ -307,9 +307,6 @@ def _execute(s: ProofSession, name: str, args: Dict[str, Any]):
         same = {with_breaks(t).strip() for t in (old, region.data.get("translation_raw")) if t}
         if new.strip() in same:
             return f"{page.stem} #{region.id}: unchanged (same text).", "unchanged", []
-        page.write(region.id, new)
-        s.revisions.append({"page": page.stem, "id": region.id, "source": page.source(region), "old": old,
-                            "new": new, "reason": reason})
         warnings = [checks.agent_text(i) for i in
                     checks.term_issues(region.id, page.source(region), new, s.work_terms, s.memory)]
         if s.target_lang != "JPN" and checks.KANA.search(new):
@@ -320,6 +317,9 @@ def _execute(s: ProofSession, name: str, args: Dict[str, Any]):
         text = f"{page.stem} #{region.id} revised."
         if warnings:
             text += " Check: " + "; ".join(warnings)
+        page.write(region.id, new)
+        s.revisions.append({"page": page.stem, "id": region.id, "source": page.source(region), "old": old,
+                            "new": new, "reason": reason})
         return text, f"{page.stem} #{region.id}: {_short(old)} → {_short(new)}", []
     if name == "flag_for_review":
         page = s.page(args.get("page"))
@@ -484,6 +484,7 @@ class Proofreader:
     async def _converse(self, session: ProofSession, messages: List[dict], _compact_args) -> None:
         from .runner import AgentStopped
 
+        schemas = {t["function"]["name"]: t["function"]["parameters"] for t in self.tools()}
         for steps in range(1, self.settings.proofread_steps + 1):
             session.steps = steps
             if self.should_stop():
@@ -510,10 +511,11 @@ class Proofreader:
             views = 0
             for call in reply.tool_calls:
                 try:
-                    args = json.loads(call.arguments or "{}")
-                    if not isinstance(args, dict):
-                        raise ProofError("arguments must be a JSON object")
-                except (json.JSONDecodeError, ProofError) as exc:
+                    args = arguments.parse(call.arguments)
+                    if call.name not in schemas:
+                        raise ProofError(f"unknown tool: {call.name}")
+                    arguments.validate(args, schemas[call.name])
+                except (ValueError, ProofError) as exc:
                     args, error = {}, str(exc)
                 else:
                     error = ""

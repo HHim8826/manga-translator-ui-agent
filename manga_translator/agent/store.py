@@ -166,18 +166,22 @@ class AgentMemory:
         source, target, category = source.strip(), target.strip(), (category or "").strip()
         if not source or not target:
             raise ValueError("source and target are required")
-        for entry in self.glossary:
-            if normalize(entry.get("source", "")) == normalize(source):
+        for index, existing in enumerate(self.glossary):
+            if normalize(existing.get("source", "")) == normalize(source):
+                entry = dict(existing)
                 entry.update({"target": target, "note": note or entry.get("note", ""), "updated_page": page})
                 if category:
                     entry["category"] = category
-                write_json_atomic(self._glossary_path, self.glossary)
+                updated = list(self.glossary)
+                updated[index] = entry
+                write_json_atomic(self._glossary_path, updated)
+                self.glossary[index] = entry
                 return "updated"
         entry = {"source": source, "target": target, "note": note, "page": page}
         if category:
             entry["category"] = category
+        write_json_atomic(self._glossary_path, [*self.glossary, entry])
         self.glossary.append(entry)
-        write_json_atomic(self._glossary_path, self.glossary)
         return "added"
 
     # characters
@@ -195,18 +199,20 @@ class AgentMemory:
             raise ValueError("name is required")
         clean = {k: str(v).strip() for k, v in fields.items() if v not in (None, "")}
         status = "updated" if name in self.characters else "added"
-        entry = self.characters.setdefault(name, {"page": page})
+        entry = dict(self.characters.get(name, {"page": page}))
         entry.update(clean)
         if status == "updated":
             entry["updated_page"] = page
-        write_json_atomic(self._characters_path, self.characters)
+        write_json_atomic(self._characters_path, {**self.characters, name: entry})
+        self.characters[name] = entry
         return status
 
     # font styles
     def font_style_set(self, name: str, font: str, reason: str, page: str = "") -> str:
         status = "updated" if name in self.font_styles else "added"
-        self.font_styles[name] = {"font": font, "reason": reason.strip(), "page": page}
-        write_json_atomic(self._styles_path, self.font_styles)
+        entry = {"font": font, "reason": reason.strip(), "page": page}
+        write_json_atomic(self._styles_path, {**self.font_styles, name: entry})
+        self.font_styles[name] = entry
         return status
 
     def font_style_font(self, name: str, font: str) -> None:
@@ -227,10 +233,17 @@ class AgentMemory:
 
     # story
     def story_update(self, summary: str) -> None:
-        self.story = summary.strip()
+        story = summary.strip()
         os.makedirs(self.dir, exist_ok=True)
-        with open(self._story_path, "w", encoding="utf-8") as fh:
-            fh.write(self.story + "\n")
+        fd, tmp = tempfile.mkstemp(prefix=".story_", suffix=".tmp", dir=self.dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(story + "\n")
+            os.replace(tmp, self._story_path)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        self.story = story
 
     def replace(self, glossary: List[Dict[str, str]], characters: Dict[str, Dict[str, str]], story: str) -> None:
         """Set and save the glossary, the characters and the story at once (``work_memory.py``)."""

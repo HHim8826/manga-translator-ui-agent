@@ -21,6 +21,7 @@ import os
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from . import arguments
 from .store import _read_json, write_json_atomic
 from .work_memory import _where, chapter_order, chapter_translations, earlier_chapters
 
@@ -142,23 +143,30 @@ class Synopses:
             write_json_atomic(self.path, known)
 
     def correct(self, key: str, original: dict, text: Optional[str]) -> None:
-        """Edit exactly one reviewed entry or request its regeneration on the next run."""
+        """Edit one reviewed entry or request its regeneration on the next run."""
+        self.correct_many({key: (original, text)})
+
+    def correct_many(self, changes) -> None:
+        """Validate the whole selection under one lock and replace the file once."""
         from .work_glossary import locked
-        if not isinstance(original, dict) or not original.get("name"):
-            raise ValueError("Invalid synopsis")
+        if not changes:
+            return
         with locked(self.path, lock_file=self.path + ".lock"):
             current = self.load()
-            if current.get(key) != original:
-                raise ValueError("The synopsis changed. Reopen it before editing.")
-            if text is not None and not text.strip():
-                raise ValueError("The synopsis cannot be empty")
-            previous = {k: v for k, v in original.items() if k != "previous"}
-            item = {**original, "previous": previous}
-            if text is None:
-                item["fingerprint"] = ""
-            else:
-                item.update(synopsis=text.strip(), manual=True)
-            current[key] = item
+            for key, (original, text) in changes.items():
+                if not isinstance(original, dict) or not original.get("name"):
+                    raise ValueError("Invalid synopsis")
+                if current.get(key) != original:
+                    raise ValueError(f"{original['name']}: the synopsis changed. Reopen it before editing.")
+                if text is not None and not text.strip():
+                    raise ValueError(f"{original['name']}: the synopsis cannot be empty")
+                previous = {k: v for k, v in original.items() if k != "previous"}
+                item = {**original, "previous": previous}
+                if text is None:
+                    item["fingerprint"] = ""
+                else:
+                    item.update(synopsis=text.strip(), manual=True)
+                current[key] = item
             write_json_atomic(self.path, current)
 
     @staticmethod
@@ -182,10 +190,11 @@ async def write_synopsis(client, settings, target_lang: str, name: str, text: st
     for call in reply.tool_calls:
         if call.name == SYNOPSIS_TOOL["function"]["name"]:
             try:
-                args = json.loads(call.arguments or "{}")
+                args = arguments.parse(call.arguments)
+                arguments.validate(args, SYNOPSIS_TOOL["function"]["parameters"])
             except ValueError:
                 continue
-            synopsis = str(args.get("synopsis") or "").strip() if isinstance(args, dict) else ""
+            synopsis = args["synopsis"].strip()
             if synopsis:
                 return synopsis, reply
     return "", reply

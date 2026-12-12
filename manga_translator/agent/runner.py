@@ -32,7 +32,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 
-from . import json_guard
+from . import arguments, json_guard
 from .events import EventLog
 from .font_styles import styles_text
 from .page import PageDoc
@@ -646,9 +646,11 @@ class AgentRunner:
         self.totals["recall_requests"] += 1
         for call in reply.tool_calls:
             if call.name == RECALL_TOOL["function"]["name"]:
-                items = json.loads(call.arguments or "{}").get("items", [])
-                return items if isinstance(items, list) else []
-        return []
+                args = arguments.parse(call.arguments)
+                if set(args) != {"items"} or not isinstance(args["items"], list):
+                    raise ValueError("report_unboxed_text requires an items array")
+                return args["items"]
+        raise ValueError("missing report_unboxed_text call")
 
     async def _recall(self, index: int, doc: PageDoc) -> List[int]:
         """Add the regions the recall check found; returns their ids."""
@@ -670,7 +672,9 @@ class AgentRunner:
         added: List[int] = []
         ignored = {"punctuation": 0, "duplicate": 0, "no_strokes": 0, "invalid": 0}
         for item in items[:40]:
-            if not isinstance(item, dict):
+            try:
+                arguments.validate(item, RECALL_TOOL["function"]["parameters"]["properties"]["items"]["items"])
+            except ValueError:
                 ignored["invalid"] += 1
                 continue
             box, kind = item.get("box"), str(item.get("kind") or "other")
@@ -773,10 +777,10 @@ class AgentRunner:
             for call in reply.tool_calls:
                 try:
                     args = json.loads(call.arguments or "{}")
-                except json.JSONDecodeError:
-                    args = {"_raw": call.arguments}
+                except (ValueError, TypeError, RecursionError):
+                    args = {"_raw": str(call.arguments)[:300]}
                 self.events.emit("tool_call", page=page, tool=call.name, args=_compact_args(args),
-                                 reason=args.get("reason", "") if isinstance(args, dict) else "")
+                                 reason=str(args.get("reason") or "") if isinstance(args, dict) else "")
                 if done:  # mark_page_done ended the page: a change after it would come after the checks
                     self.events.emit("tool_result", page=page, tool=call.name, ok=False, summary=NOT_RUN, images=0)
                     self.history.append((index, {"role": "tool", "tool_call_id": call.id,

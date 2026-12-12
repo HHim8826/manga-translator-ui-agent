@@ -59,12 +59,7 @@ def read_run(path, events=None):
                 seen.add(key)
         parts["total"] = usage.summarize(attempts)
         flags["unknown"] += parts["total"]["requests"] - parts["total"]["known"]
-        if len(starts) != 1 or len(ends) != 1 or starts[0].get("run") != ends[0].get("run"):
-            flags["incomplete_run"] += 1
-        if any(e.get("type") in ("error", "stopped") for e in events):
-            flags["interrupted"] += 1
-        if starts and any(e.get("run") != starts[0].get("run") for e in attempts):
-            flags["mismatched_run"] += 1
+        flags.update(usage.workflow_issues(events))
         return parts, flags, sum(len(e.get("pages", [])) for e in starts)
     if len(starts) != 1 or len(ends) != 1:
         raise ValueError("missing or repeated boundaries")
@@ -157,7 +152,9 @@ def main():
     for k in keys:
         print(f"{k:17}", summary(sums[k]))
     c = sums["total"]
-    valid = usage.verdict(c) if not skipped and not any(flags.values()) else None
+    complete = not skipped and not any(flags.values())
+    valid = usage.verdict(c) if complete else None
+    print("workflow_complete=" + ("yes" if complete else "unverified"))
     print("coverage={}/{} retries={} failed_or_cancelled={} uncached/page={} target96={}".format(
         c["known"], c["requests"], c["retries"], c["failed"],
         round((c["prompt_tokens"]-c["cached_tokens"])/pages, 2) if pages and (c["known"] or flags.get("legacy")) else "n/a",

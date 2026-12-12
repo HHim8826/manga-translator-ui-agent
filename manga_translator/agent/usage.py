@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import time
 import uuid
 from collections import Counter
@@ -198,3 +199,83 @@ def profile(events):
     return dict(names=names, flags=sum(flags.values()), saved=len(saved), p50=percentile(.50),
                 p95=percentile(.95), seconds=round(sum(end - start for start, end in spans.values()), 1)
                 if any(end > start for start, end in spans.values()) else None)
+
+
+def workflow_issues(events):
+    """Eligibility for a *full* chapter cache comparison, independent of the hit rate.
+
+    run_end closes translation. Proofreading and rendering may still be in progress.
+    A redo, a partial log, or an intentional no-render run is useful for diagnostics only.
+    """
+    issues = Counter()
+    headers = [e for e in events if e.get("type") == "run_start"]
+    ends = [e for e in events if e.get("type") == "run_end"]
+    if len(headers) != 1 or len(ends) != 1:
+        return Counter(incomplete_run=1)
+    start, end = headers[0], ends[0]
+    if not start.get("run") or any(e.get("run") != start["run"] for e in events):
+        issues["mismatched_run"] += 1
+    if "redo" in start or end.get("redo") or start.get("revise"):
+        issues["partial_mode"] += 1
+    names = start.get("pages")
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
+        return Counter(invalid_pages=1)
+    stems = start.get("stems", [os.path.splitext(name)[0] for name in names])
+    if (not isinstance(stems, list) or not all(isinstance(s, str) and s for s in stems)
+            or len(set(stems)) != len(names) or len(stems) != len(names)):
+        return Counter(invalid_pages=1)
+    expected = set(stems)
+    if (end.get("reason") or number(end, "done") != len(names)
+            or number(end, "total") != len(names) or number(end, "pages") != len(names)):
+        issues["incomplete_translation"] += 1
+    translated, saved = set(), set()
+    started = ended = rendering = False
+    active = Counter()
+    for event in events:
+        kind = event.get("type")
+        stem = event.get("page")
+        if kind == "run_start":
+            started = True
+        elif kind == "run_end":
+            if not started:
+                issues["out_of_order"] += 1
+            ended = True
+        elif kind in ("stopped", "error"):
+            issues["interrupted"] += 1
+        elif kind == "page_done":
+            if (not started or ended or stem not in expected or stem in translated
+                    or event.get("status") != "done" or event.get("missing")):
+                issues["invalid_page_result"] += 1
+            translated.add(stem)
+        elif kind in ("proofread_start", "inpaint_start"):
+            active[(kind.split("_")[0], stem)] += 1
+        elif kind in ("proofread_done", "inpaint_done"):
+            active[(kind.split("_")[0], stem)] -= 1
+            if event.get("finished") is False or event.get("skipped"):
+                issues["unfinished_review"] += 1
+        elif kind == "render_start":
+            if not ended or rendering or number(event, "pages") != len(names) or event.get("skipped"):
+                issues["invalid_render_plan"] += 1
+            rendering = True
+        elif kind == "render_done":
+            if not rendering or stem not in expected or stem in saved or event.get("result") != "saved":
+                issues["invalid_output"] += 1
+            else:
+                saved.add(stem)
+        pending = event.get("pending") if kind != "pending_steps" else event.get("steps")
+        if pending is not None:
+            if not isinstance(pending, dict):
+                issues["invalid_pending"] += 1
+                continue
+            for step, pages in pending.items():
+                if not isinstance(pages, list) or not all(isinstance(p, str) for p in pages):
+                    issues["invalid_pending"] += 1
+                elif step != "render" and expected.intersection(pages):
+                    issues["pending_review"] += 1
+    if translated != expected:
+        issues["missing_translation"] += 1
+    if any(active.values()):
+        issues["unfinished_review"] += 1
+    if not rendering or saved != expected:
+        issues["missing_output"] += 1
+    return issues

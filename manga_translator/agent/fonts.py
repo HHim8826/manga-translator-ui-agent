@@ -132,11 +132,12 @@ def _significant(ch: str) -> bool:
 _BREAKS = re.compile(r"\[BR\]|【BR】|<br\s*/?>", re.IGNORECASE)
 
 
-@lru_cache(maxsize=1)
 def _replacements():
     try:
-        from ..rendering.text_replacements import load_replacements
-        return load_replacements()
+        from ..rendering.text_replacements import ensure_text_replacements_exists, load_replacements
+        # A direct agent run can precede desktop initialization. The loader already
+        # caches by path and mtime and honors edits made while the app stays open.
+        return load_replacements(ensure_text_replacements_exists())
     except Exception:
         logger.warning("fonts: could not load the text replacement rules", exc_info=True)
         return None
