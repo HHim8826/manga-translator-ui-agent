@@ -1,6 +1,6 @@
 """Tools the agent calls, M2 subset.
 
-Reading: check_page, get_candidates, zoom, get_neighbors, local_ocr, measure_bubble
+Reading: check_page, get_candidates, zoom, get_neighbors, local_ocr, retry_ocr, measure_bubble, preview_render, compare_translation
 Structure: add_region, merge_regions, split_region, fit_region, skip_region, note_region, set_reading_order,
            link_regions
 Text: set_text, set_line_breaks, set_font_style
@@ -15,16 +15,18 @@ arguments return an error text the model can act on instead of raising.
 """
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
 
 import cv2
 import numpy as np
 
-from . import arguments, checks, images
+from . import arguments, checks, diagnostics, images
 from .page import BREAK, CATEGORIES, FLAG_TYPES, PageDoc, Region, RegionError, line_groups, needs_break
 from .notes import (COVERS, NEAR, bracketed, covered_text, flat_ground, free_boxes, gap, place_in_box, place_note,
                     usual_size)
@@ -61,6 +63,8 @@ class AgentSession:
         self.events = events
         self.page_index = -1
         self.doc: Optional[PageDoc] = None
+        self.ocr_backend = None
+        self.render_backend = None
         self.page_image = None
         self.page_array: Optional[np.ndarray] = None
         self.last_view: Optional[Dict[str, Any]] = None
@@ -189,7 +193,7 @@ def _apart(region: Region, revise: bool = False) -> str:
             "translate each part in its place; one block of text, such as a stepped narration box, stays one region")
 
 
-Handler = Callable[[AgentSession, Dict[str, Any]], ToolResult]
+Handler = Callable[[AgentSession, Dict[str, Any]], Union[ToolResult, Awaitable[ToolResult]]]
 
 
 @dataclass
@@ -318,6 +322,37 @@ def local_ocr(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
     return ToolResult(text=json.dumps({"id": region.id, "local_ocr": region.ocr_local, "detector_prob": prob},
                                       ensure_ascii=False),
                       summary=f"#{region.id}: {_short(region.ocr_local)}")
+
+
+async def retry_ocr(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
+    region = s.doc.get(a["id"])
+    if s.ocr_backend is None:
+        raise RegionError("No local OCR backend. Use zoom or local_ocr.")
+    if region.note_of is not None:
+        raise RegionError(f"Use retry_ocr on the original text #{region.note_of}, not its note.")
+    result = await s.ocr_backend(s.page_array, region, a.get("contrast", True))
+    data = {"id": region.id, "stored": region.ocr_local[:300], **result}
+    return ToolResult(text=json.dumps(data, ensure_ascii=False),
+                      summary=f"#{region.id} {result['engine']} · {_short(' '.join(r['text'] for r in result['lines']))}")
+
+
+async def preview_render(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
+    region = s.doc.get(a["id"])
+    if s.render_backend is None:
+        raise RegionError("No local renderer. Use measure_bubble.")
+    url, outside = await diagnostics.render_preview(s, region)
+    return ToolResult(text=f"#{region.id}: source (left), isolated local draft (right). Ink beyond the blue "
+                      f"source box [left, top, right, bottom] in px: {outside}. The bubble may be larger. "
+                      "Check the image before shortening or adjusting line breaks. Final rendering can differ.",
+                      images=[url], summary=f"#{region.id} · ↔ {outside[0]}/{outside[2]} px · ↕ {outside[1]}/{outside[3]} px")
+
+
+def compare_translation(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
+    region = s.doc.get(a["id"])
+    data = diagnostics.compare(s, region, a)
+    count = data["after"]["issue_count"]
+    summary = f"#{region.id} · {_short(data['after']['translation'])}"
+    return ToolResult(text=json.dumps(data, ensure_ascii=False), summary=summary + (f" · ⚠ {count}" if count else ""))
 
 
 def measure_bubble(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
@@ -1004,6 +1039,17 @@ TOOLS: List[Tool] = [
     Tool("check_page", "Optional text-only progress and static checks: missing, locked and skipped IDs, flags "
          "and up to 12 issues. Does not finish the page or render it. Use only if uncertain.",
          _obj({}, []), check_page),
+    Tool("retry_ocr", "Reread uncertain lines locally. Returns hints only, never replaces zoom or edits text. "
+         "Contrast enhancement defaults to true.",
+         _obj({"id": ID, "contrast": {"type": "boolean"}}, ["id"]), retry_ocr),
+    Tool("preview_render", "Inspect one saved draft after set_text. Shows source and local layout side by side. "
+         "Use only when fit is doubtful, before mark_page_done.",
+         _obj({"id": ID}, ["id"]), preview_render),
+    Tool("compare_translation", "Check an optional candidate against the current draft, or the draft against "
+         "its previous version. Includes terminology, character style hints and same-source examples. No edits.",
+         _obj({"id": ID, "source_text": {"type": "string"}, "translation": {"type": "string"},
+               "speaker": {"type": "string", "description": "Optional character name for speech style"}},
+              ["id"]), compare_translation),
     Tool("budget_status", "Context size and steps used on this page.", _obj({}, []), budget_status),
     Tool("undo", "Undo the last change of the regions on this page (flag_for_review entries stay).", _obj({}, []), undo,
          writes=True),
@@ -1050,10 +1096,46 @@ class ToolRegistry:
         return ToolResult(text=f"Error: the tool failed internally ({type(exc).__name__}: {exc}).", ok=False,
                           summary=f"{type(exc).__name__}")
 
+    async def aexecute(self, name: str, raw_args: Any) -> ToolResult:
+        """Await local diagnostics in call order. Keep edits on the transactional path."""
+        tool, args, error = self.prepare(name, raw_args)
+        if error is not None:
+            return error
+        if inspect.iscoroutinefunction(tool.handler):
+            return await self._read_async(tool, args)
+        return self._execute_sync(tool, args)
+
+    async def _read_async(self, tool: Tool, args: dict) -> ToolResult:
+        from .runner import AgentStopped
+
+        if tool.writes:
+            return ToolResult("Error: asynchronous edits are unsupported.", ok=False)
+        try:
+            return await tool.handler(self.session, args)
+        except (AgentStopped, asyncio.CancelledError):
+            raise
+        except RegionError as exc:
+            return self.failure(tool.name, exc)
+        except Exception as exc:
+            # Internal exceptions can contain local weight paths. Keep them out of the conversation.
+            logger.warning("Local agent tool %s failed", tool.name, exc_info=True)
+            fallback = "zoom" if tool.name == "retry_ocr" else "measure_bubble"
+            return ToolResult(f"Error: {tool.name} unavailable. Use {fallback}.",
+                              ok=False, summary=type(exc).__name__)
+
     def execute(self, name: str, raw_args: Any) -> ToolResult:
         tool, args, error = self.prepare(name, raw_args)
         if error is not None:
             return error
+        if inspect.iscoroutinefunction(tool.handler):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return asyncio.run(self._read_async(tool, args))
+            return ToolResult("Error: use await registry.aexecute for this tool.", ok=False)
+        return self._execute_sync(tool, args)
+
+    def _execute_sync(self, tool: Tool, args: dict) -> ToolResult:
         import copy
         doc = self.session.doc
         snapshot = None
@@ -1068,4 +1150,4 @@ class ToolRegistry:
             if snapshot is not None:
                 vars(doc).clear()
                 vars(doc).update(snapshot)
-            return self.failure(name, exc)
+            return self.failure(tool.name, exc)

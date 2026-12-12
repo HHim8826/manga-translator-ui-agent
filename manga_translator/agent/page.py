@@ -497,6 +497,17 @@ class PageDoc:
         # which a check keeps, number its areas and stay.
         self._history.append((label, copy.deepcopy(self.regions), list(self.order)))
 
+    def previous_text(self, rid: int) -> Optional[tuple]:
+        """Last distinct translation before this draft, without popping any undo entries."""
+        current = self.get(rid)
+        for _, regions, _ in reversed(self._history):
+            old = regions.get(rid)
+            if old is None:
+                break
+            if old.translation and (old.source_text, old.translation) != (current.source_text, current.translation):
+                return old.source_text or old.ocr_local, old.translation
+        return None
+
     def clear_history(self) -> None:
         self._history.clear()
 

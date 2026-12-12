@@ -487,7 +487,7 @@ class EarlierTranslations:
                 logger.warning("agent: the earlier chapters' translations could not be read", exc_info=True)
         return self._entries
 
-    def search(self, query: str, limit: int) -> List[Dict[str, Any]]:
+    def search(self, query: str, limit: int, *, exact_source: bool = False) -> List[Dict[str, Any]]:
         """The entries whose source or translation holds ``query`` (normalized), the nearest chapter
         first, at most ``limit``: each search normalized every line of every earlier chapter again and
         went through all of them (audit 2026-12-02)."""
@@ -495,7 +495,8 @@ class EarlierTranslations:
         if self._norms is None or len(self._norms) != len(entries):
             self._norms = [(normalize(e.get("source") or ""), normalize(e.get("translation") or ""))
                            for e in entries]
-        found = (e for e, (source, translation) in zip(entries, self._norms) if query in source or query in translation)
+        found = (e for e, (source, translation) in zip(entries, self._norms)
+                 if (source == query if exact_source else query in source or query in translation))
         return list(itertools.islice(found, max(0, limit)))
 
 

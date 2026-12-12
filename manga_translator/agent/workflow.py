@@ -32,6 +32,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from . import redo as redo_steps
 from .client import quota_resets
+from .diagnostics import LocalOCR
 from .events import EventLog, broadcast, new_run_id
 from .font_styles import load_work_styles, save_work_styles, work_fonts_path
 from .inpaint_review import InpaintReviewer
@@ -1247,6 +1248,7 @@ async def run_agent_workflow(
                                                    **({"synopses": written} if written else {})},
                                          preprocess_failed=preprocess_failed, revise=revise, revise_fonts=font_service,
                                          default_font=getattr(getattr(config, "render", None), "font_family", "") or "",
+                                         ocr_backend=LocalOCR(config, getattr(translator, "device", "cpu")),
                                          render_backend=render_backend, work_memory=work_memory,
                                          prompt_name=prompt_name, synopses=synopsis_text,
                                          prompt_path=prompt_file)

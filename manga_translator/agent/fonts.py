@@ -837,11 +837,17 @@ class PipelineFontBackend:
                                      _flag(page_data.get("skip_text_replacements"), False))}
         return regions, img
 
+    @property
+    def supports_preview(self) -> bool:
+        """Fail closed if rendering is disabled or the remote config could not be copied."""
+        renderer = getattr(getattr(self.config, "render", None), "renderer", "default")
+        return getattr(renderer, "value", renderer) == "default"
+
     async def render_alone(self, image_path: str, block) -> Optional[np.ndarray]:
         """``block`` (from ``load_page``) drawn alone on a white page, or None."""
         from ..rendering import dispatch as dispatch_rendering
 
-        if image_path not in self._drafts:
+        if not self.supports_preview or image_path not in self._drafts:
             return None
         img, _bubble = self._image(image_path)
         bubble_mask, skip_scaling, skip_replacements = self._drafts[image_path]

@@ -29,6 +29,7 @@ import json
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 
@@ -241,7 +242,7 @@ class AgentRunner:
                  font_styles: Optional[Dict[str, dict]] = None, run_info: Optional[Dict[str, Any]] = None,
                  preprocess_failed: Optional[Dict[str, str]] = None, revise: bool = False,
                  revise_fonts=None, default_font: str = "", render_backend=None, work_memory: str = "",
-                 prompt_name: str = "", synopses: str = "", prompt_path: str = ""):
+                 prompt_name: str = "", synopses: str = "", prompt_path: str = "", ocr_backend=None):
         self.settings = settings
         self.synopses = synopses
         """What happened in the work's earlier chapters (``synopses.prompt_text``), in the system prompt."""
@@ -280,12 +281,15 @@ class AgentRunner:
             self.memory.font_styles_seed(font_styles)
         self._replace_thin_styles()
         self.session = AgentSession(settings, self.memory, pages, events, target_lang=target_lang)
+        self.session.ocr_backend = ocr_backend
+        if self.render_check and callable(getattr(backend, "render_alone", None)) and getattr(backend, "supports_preview", True):
+            self.session.render_backend = backend
         self.session.work_terms = list(work_prompt.terms) if work_prompt else []
         self.session.font_choices = [face.value for face in self.fonts.choices] if self.fonts else []
         self.session.line_breaks = bool(line_breaks)
-        # font styles need the font sheet
-        self.registry = ToolRegistry(self.session, None if self.fonts is not None else
-                                     [t for t in TOOLS if t.name != "set_font_style"])
+        available = {"set_font_style": self.fonts, "preview_render": self.session.render_backend,
+                     "retry_ocr": self.session.ocr_backend}
+        self.registry = ToolRegistry(self.session, [t for t in TOOLS if available.get(t.name, True) is not None])
         self.preamble: List[dict] = []
         self.history: List[tuple] = []  # (page index, message)
         self.images_from = 0
@@ -305,7 +309,13 @@ class AgentRunner:
     # --- conversation -------------------------------------------------------
     def system_prompt(self) -> str:
         target = language_name(self.target_lang)
-        extra = ""
+        extra = ("\nOptional checks for a doubtful region only: compare_translation checks a candidate against "
+                 "terminology and earlier wording. Judge voice and meaning yourself.")
+        if "retry_ocr" in self.registry.tools:
+            extra += " After zoom, retry_ocr can supply a fresh local hint. Trust the image over OCR."
+        if "preview_render" in self.registry.tools:
+            extra += (" If fit is uncertain, preview_render after set_text and inspect the result before "
+                      "mark_page_done. Adjust with set_text or set_line_breaks as needed.")
         if self.work_prompt is not None and self.work_prompt.text:
             extra += (f"\n\nNotes for this work from the user's prompt file {self.work_prompt.name}. Follow them, and "
                       f"use its glossary over your own choices and over the glossary tools:\n{self.work_prompt.text}")
@@ -786,12 +796,15 @@ class AgentRunner:
                     self.history.append((index, {"role": "tool", "tool_call_id": call.id,
                                                  "content": "Not run: mark_page_done already finished the page."}))
                     continue
+                started = time.perf_counter()
                 if call.name == "mark_page_done":
                     self.session.render_issues = await self._render_issues(doc)
-                result = self.registry.execute(call.name, call.arguments)
+                if call.name in ("retry_ocr", "preview_render") and self.should_stop():
+                    raise AgentStopped()
+                result = await self.registry.aexecute(call.name, call.arguments)
                 if not result.ok and call.name != "mark_page_done":
                     self.session.page_tool_errors += 1
-                extra = {}
+                extra = {"elapsed_ms": round(1000 * (time.perf_counter() - started))}
                 now = doc.boxes()
                 if now != boxes:  # the regions changed: the Agents page redraws its boxes
                     boxes = extra["boxes"] = now
