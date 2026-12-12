@@ -65,6 +65,44 @@ def test_ocr_retries_only_the_crop_in_reading_order(tmp_path, monkeypatch):
     assert config.ocr.use_hybrid_ocr and config.ocr.ocr == Ocr.gemini_ocr
 
 
+@pytest.mark.parametrize("options,enhance", [({}, False), ({"contrast": False}, False), ({"contrast": True}, True)])
+def test_retry_ocr_preserves_original_pixels_unless_requested(tmp_path, monkeypatch, options, enhance):
+    import cv2
+    from manga_translator import ocr
+
+    session, tools = _session(tmp_path)
+    session.ocr_backend = LocalOCR(None, "cpu")
+    image = session.page_array.copy()
+    image[21, 21] = [19, 153, 204]
+    session.page_array = image
+    original = image.copy()
+    crops = []
+
+    class Model:
+        def is_downloaded(self):
+            return True
+
+        async def load(self, device):
+            pass
+
+        async def recognize(self, crop, lines, config):
+            crops.append(crop.copy())
+            lines[0].text = "ok"
+            return lines
+
+    monkeypatch.setattr(ocr, "get_ocr", lambda key: Model())
+    result = asyncio.run(tools.aexecute("retry_ocr", {"id": 1, **options}))
+    assert result.ok and json.loads(result.text)["contrast"] is enhance
+    assert len(crops) == 1
+    expected = original[20:120, 20:60]
+    if enhance:
+        expected = cv2.cvtColor(cv2.equalizeHist(cv2.cvtColor(expected, cv2.COLOR_RGB2GRAY)), cv2.COLOR_GRAY2RGB)
+    assert np.array_equal(crops[0], expected)
+    assert np.array_equal(session.page_array, original)
+    schema = tools.tools["retry_ocr"].parameters
+    assert "default false" in schema["properties"]["contrast"]["description"]
+
+
 def test_ocr_missing_weights_or_blank_result_no_download(tmp_path, monkeypatch):
     from manga_translator import ocr
     s, tools = _session(tmp_path)

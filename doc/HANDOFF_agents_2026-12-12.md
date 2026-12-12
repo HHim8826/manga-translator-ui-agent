@@ -6,11 +6,13 @@
 
 ## 先看結論
 
+- [README 對比圖](../README.md#agent-comparisons)已換成三張整頁與四張特寫。原圖和原流程取自 11 月 24 日版本，AI Agent 欄取自 12 月 13 日實測。日後替換成品時要同步核對中英文圖說、框數和待確認項目。
+- 實測後已改為預設用原圖重辨識。44 框省略 `contrast` 時全部與指定 `false` 一致，39 框讀到文字，43 框有原文可比，其中 19 框正規化後完全相符。修圖指引也已補上 `mask_paint` 每次一個範圍、`inpaint_region` 必填 `reason` 的說明。兩項修正僅做離線驗證。下一批可追蹤修圖參數遭拒的次數，並人工核對地圖小字。
 - **最新修訂**　[局部重辨識、排版預覽與譯文比對](REVIEW_agents_2026-12-12.md#region-tools)已接入主翻譯流程與六語系桌面紀錄。三者皆由 Agent 按需使用，無須另開設定。
 - [工具與三項追加修正](REVIEW_agents_2026-12-12.md#tools-review)包含多話草稿一次保存、壞日誌欄位處理與整批快取驗收。後續更新工具時，請同步檢查 [參數驗證](../manga_translator/agent/arguments.py)、模型可見規格、實作、事件與六語系名稱。
 
 - 原有 10 個行為回歸案例已修復。合併範圍包括編輯器匯出、提示詞預覽、貼上檔案、拉丁文字行距與 API OCR。沒有替換模型或環境。
-- **還不能宣稱快取達 96%。** 歷史 16 份執行紀錄的加權命中率為 88.78%，最近四次為 82.79%。本次沒有使用私人金鑰或將作品送至外部服務。下一次驗收應從新版完整用量、真實 GPU 輸出及人工盲評開始。
+- **還不能宣稱快取達 96%。** 歷史 16 份執行紀錄的加權命中率為 88.78%，最近四次為 82.79%。上述歷史核算採離線方式。12 月 13 日另經授權完成三頁線上實測，記錄了 58/58 次請求用量。仍待較大樣本與人工盲評。
 - 兩條分支沿用各自歷史。本輪工具以本機 `83bb269` 和發布版 `4ae16a5` 為基底。首輪本機 `local/main` 從 `d15ee0b` 起，程式與指南到 `ee34406`。發布到 [HHim8826/manga-translator-ui-agent 的 agents 分支](https://github.com/HHim8826/manga-translator-ui-agent/tree/agents)，從 `d96d5a9` 起，程式與指南到 `4a34ef8`。報告與本文件在後續文件提交中。兩邊 README、既有設計稿、圖片及註解差異均保留。後續發布應在最新的 `agents` 基底整合所需提交，避免把本機私有開發資料一起推上去。
 
 ## 桌面操作與故障處理
@@ -48,7 +50,7 @@ python -m manga_translator local -i $chapter --agent-redo
 
 [本次工具實作](../manga_translator/agent/diagnostics.py)由 [工作流程](../manga_translator/agent/workflow.py)提供本機引擎，[主翻譯流程](../manga_translator/agent/runner.py)決定可用工具。事件檔的 `tool_result` 可查 `ok`、`summary`、`images` 和本機執行時間 `elapsed_ms`。預覽圖片只傳給後續模型對話，不寫進事件檔。工具參數和摘要可能含原文與譯文，分享紀錄前請先去識別化。
 
-1. 辨識異常先區分 `local_ocr` 舊提示及 `retry_ocr` 新結果。新工具只讀取已安裝的 32px、48px 或 48px CTC。其他主引擎會改用本機 48px。缺權重、無字、超過 16 行或框線異常時，改用 `zoom` 檢視。請勿把工具失敗當作空白原文。
+1. 辨識異常先區分 `local_ocr` 舊提示及 `retry_ocr` 新結果。預設保留原圖像素，對比不足時可另試 `contrast: true`。新工具只讀取已安裝的 32px、48px 或 48px CTC。其他主引擎會改用本機 48px。缺權重、無字、超過 16 行或框線異常時，改用 `zoom` 檢視。請勿把工具失敗當作空白原文。
 2. `preview_render` 須在 `set_text` 後使用。停用渲染或本機渲染器不可用時，先查 `measure_bubble`。確認超框要看原圖氣泡，調整後再完頁。只在存疑時預覽，避免重複加入圖片。
 3. `compare_translation` 以 `before`、`after` 對照詞庫和角色名，`same_source` 最多列五筆。語氣可傳 `speaker` 查角色記憶。復原歷史僅限目前開啟的頁面，重新開啟後請用候選譯文與現稿比較。
 

@@ -190,7 +190,7 @@ The AI Agent page tracks translation, proofreading, saved output and pending pag
 
 The agent can request these read-only checks when a region needs attention. The AI Agent timeline shows the region number and result.
 
-- **Retry local OCR** (`retry_ocr`) runs an installed 32px, 48px or 48px CTC model. Other configurations use local 48px. If weights are missing, the agent can zoom in. The existing `local_ocr` tool reads the stored hint.
+- **Retry local OCR** (`retry_ocr`) runs an installed 32px, 48px or 48px CTC model. Other configurations use local 48px. The tool reads the original crop by default. For faint text, try again with `contrast: true`. If weights are missing, the agent can zoom in. The existing `local_ocr` tool reads the stored hint.
 - **Preview typesetting** (`preview_render`) compares the source crop with the locally rendered draft and reports how far the ink extends beyond the source text box. The bubble may be larger. Check the exported page for the final result.
 - **Compare translations** (`compare_translation`) checks a candidate against the draft or the draft against a previous edit. It shows terminology and name conflicts, character voice notes and examples with the same source text.
 

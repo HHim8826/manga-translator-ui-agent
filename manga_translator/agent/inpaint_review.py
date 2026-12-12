@@ -58,6 +58,8 @@ Look at every area. Problems and their fixes, cheapest first:
 - Unnatural fill (blur, smears, streaks, broken screentone, a line not continued): inpaint_region with another method; fill gives a clean flat color in plain white or single-color bubbles.
 - A flat fill where the background is not really flat (a gradient, screentone, art): pick_candidate 1 (the model's result) or inpaint_region with a model.
 Areas on a flat background were already filled with its color in the first pass, keeping lines that cross the mask as drawn; the model's result for them is attempt 1.
+Before mask_paint, call view_region with show=compare for the same area. Pass one cell (C4) or one rectangle (B3:D5) per call. Use separate calls for separate rectangles.
+Include a short reason for every mask edit and every inpaint_region call, even after explaining the edit.
 Every inpaint_region starts again from the original, with the current mask. After {retries} new attempts on one area, pick_candidate the best attempt and flag_for_review it.
 flag_for_review is for problems you could not fix (residual text, damaged art, a visible smear or a broken line): the human has to repair those. When an area is fine but worth a glance (text erased on a face, across a panel border, or over a large area of screentone or detailed art), write that with note_area instead: a note stays with the page and does not go on the review list.
 Leave good areas alone. When every area is fine, noted or flagged, call finish_review.
@@ -342,7 +344,8 @@ def mask_paint(s: ReviewSession, a: Dict[str, Any]) -> ToolResult:
         raise InpaintError(f"cells refer to the grid of view_region #{unit.id}; call it first")
     match = CELL.fullmatch(str(a.get("cells", "")))
     if not match:
-        raise InpaintError("cells must look like C4 or B3:D5 (grid of the last view_region)")
+        raise InpaintError("Use one cell (C4) or one rectangle (B3:D5) from view_region per mask_paint call. "
+                           "Send separate calls for separate rectangles.")
     columns = images.GRID_COLUMNS
     c1, r1 = columns.index(match[1].upper()), int(match[2]) - 1
     c2, r2 = (columns.index(match[3].upper()), int(match[4]) - 1) if match[3] else (c1, r1)
@@ -453,7 +456,7 @@ def review_tools(methods: List[str]) -> List[Tool]:
                   ["id", "op", "px", "reason"]), adjust_mask, writes=True),
         Tool("mask_paint", "Add or remove the mask in grid cells of the last view_region of this area. add takes "
              "only the ink in those cells unless ink_only is false.",
-             _obj({"id": uid, "cells": {"type": "string", "description": "Like C4 or B3:D5"},
+             _obj({"id": uid, "cells": {"type": "string", "description": "One cell (C4) or rectangle (B3:D5) per call"},
                    "mode": {"type": "string", "enum": ["add", "remove"]},
                    "ink_only": {"type": "boolean"}, "reason": REASON}, ["id", "cells", "mode", "reason"]),
              mask_paint, writes=True),

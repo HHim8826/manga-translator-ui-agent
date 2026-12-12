@@ -215,6 +215,31 @@ def _reviewer(tmp_path, script, holes=(), **settings):
     return reviewer, client, backend, store, events, path, json_path
 
 
+def test_review_recovers_from_multiple_rectangles_and_missing_reason(tmp_path):
+    # The map review once tried three disjoint rectangles in one call.
+    def paint(cells):
+        return ("mask_paint", {"id": 1, "cells": cells, "mode": "remove", "reason": "保留邊線"})
+
+    script = [_calls(("view_region", {"id": 1, "show": "compare"})),
+              _calls(paint("A1:H2 A3:B8 G3:H8"), ("inpaint_region", {"id": 1})),
+              _calls(paint("A1:H2"), ("inpaint_region", {"id": 1, "reason": "修復邊線"})),
+              _calls(("finish_review", {}))]
+    reviewer, client, _, _, events, path, _ = _reviewer(tmp_path, script, fill_flat_areas=False)
+    try:
+        outcome = asyncio.run(reviewer.review_page(path))
+    finally:
+        events.close()
+    prompt = client.requests[0][0]["content"]
+    assert "B3:D5" in prompt and "separate calls" in prompt and "reason" in prompt
+    results = [e for e in read_events(events.path) if e["type"] == "tool_result"]
+    assert [(e["tool"], e["ok"]) for e in results] == [
+        ("view_region", True), ("mask_paint", False), ("inpaint_region", False),
+        ("mask_paint", True), ("inpaint_region", True), ("finish_review", True),
+    ]
+    assert "one rectangle" in results[1]["summary"] and "reason" in results[2]["summary"]
+    assert outcome["retried"] == 1
+
+
 def test_review_fixes_residual_text_and_saves_everything(tmp_path):
     script = [_calls(("adjust_mask", {"id": 1, "op": "dilate", "px": 3, "scope": "residual", "reason": "殘字"}),
                      ("inpaint_region", {"id": 1, "reason": "重修"})),

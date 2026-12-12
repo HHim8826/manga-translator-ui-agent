@@ -330,7 +330,7 @@ async def retry_ocr(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
         raise RegionError("No local OCR backend. Use zoom or local_ocr.")
     if region.note_of is not None:
         raise RegionError(f"Use retry_ocr on the original text #{region.note_of}, not its note.")
-    result = await s.ocr_backend(s.page_array, region, a.get("contrast", True))
+    result = await s.ocr_backend(s.page_array, region, a.get("contrast", False))
     data = {"id": region.id, "stored": region.ocr_local[:300], **result}
     return ToolResult(text=json.dumps(data, ensure_ascii=False),
                       summary=f"#{region.id} {result['engine']} · {_short(' '.join(r['text'] for r in result['lines']))}")
@@ -1040,8 +1040,9 @@ TOOLS: List[Tool] = [
          "and up to 12 issues. Does not finish the page or render it. Use only if uncertain.",
          _obj({}, []), check_page),
     Tool("retry_ocr", "Reread uncertain lines locally. Returns hints only, never replaces zoom or edits text. "
-         "Contrast enhancement defaults to true.",
-         _obj({"id": ID, "contrast": {"type": "boolean"}}, ["id"]), retry_ocr),
+         "Read the original crop first. Use contrast=true only for faint text.",
+         _obj({"id": ID, "contrast": {"type": "boolean", "description": "Equalize contrast (default false)"}},
+              ["id"]), retry_ocr),
     Tool("preview_render", "Inspect one saved draft after set_text. Shows source and local layout side by side. "
          "Use only when fit is doubtful, before mark_page_done.",
          _obj({"id": ID}, ["id"]), preview_render),
