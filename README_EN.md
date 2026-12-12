@@ -23,32 +23,19 @@ also merges a few upstream pull requests that aren't merged upstream yet, and fi
 
 ## Summary
 
-**[Three-page retest on 2026-12-13](#three-page-retest)** · The updated agent finished all three pages with **83.40%** of input tokens cached. The results, costs and times below describe the earlier comparison and historical chapters.
+The [2026-12-13 retest](#three-page-retest) completed all three pages. The API reported 1,709,515 input tokens across 58 requests. **83.40%** were cached, below the 96% goal. The first chapter start and the last rendered page were 14 minutes and 6 seconds apart, excluding startup and preflight.
 
-- **Results:** Three pages compare an easy, a normal, and a hard case. On a simple dialogue page the two workflows
-  are about the same. On a normal page (narration, asides, and signs together), the AI Agent splits asides out of
-  narration, keeps text at a normal size, and picks fonts close to the original lettering for signs and handwriting.
-  On a hard page (a title page with a hand-drawn map), the original workflow misses most of the map labels; the AI
-  Agent translates almost all of them but misplaces two.
-  [See the comparison](#comparison-original-workflow-and-ai-agent)
-- **Cost:** On real chapters the AI Agent uses about 430,000 prompt tokens per page (89% of them cached) and about
-  2,900 output tokens, roughly 12 times the cost of the original workflow. Busier pages use more: about 140,000 for
-  the easy page here and about 1.4 million for the hard one. [See token usage](#token-usage-time-and-cost)
-- **Time:** Real chapters take about 2 to 2.5 minutes per page. Here the easy and normal pages took 4.5 minutes
-  together and the hard page 13.5 minutes; the original workflow did all three in about 2.5 minutes.
-- **Human review:** Anything the agent isn't sure about goes on a review list that you see on the AI Agent page and
-  in the editor.
+- [Three pages and four close-ups](#agent-comparisons) show the original sound effects, a separately typeset aside and translated annotations on a hand-drawn map.
+- The map page has three items to check in the AI Agent tab or the editor.
+- The map page used about 1.28 million input tokens and the dialogue page used about 120,000. [See page totals and historical cost estimates](#token-usage-time-and-cost).
+
+<a id="agent-comparisons"></a>
 
 ## Comparison: original workflow and AI Agent
 
-The three images below are an easy, a normal, and a hard page. All three come from runs with the same version of the
-app, the same GPT-series vision model on the
-same OpenAI-compatible API, and the same prompt file for the work (with its glossary). The original workflow uses
-the high-quality translator with one request per page; the AI Agent uses the default settings with proofreading
-turned on. Each image shows, from left to right, the original page, the original workflow, and the AI Agent.
+Each image shows the **original page**, the **original workflow** and the **AI Agent** from left to right. The first two columns come from the 2026-11-24 baseline. The right column shows the 2026-12-13 Traditional Chinese output with proofreading enabled. Only the agent workflow was rerun. Open an image to see it at full size.
 
-> The images are three pages of a Japanese commercial manga. The copyright belongs to its authors; the pages are
-> shown only to illustrate the translation results.
+> These three pages from a Japanese commercial manga illustrate translation results. Copyright belongs to the original creators.
 
 ### How the workflows differ
 
@@ -80,54 +67,49 @@ flowchart TD
 
 ### Whole pages
 
-#### Easy: a dialogue page
+#### Easy · Chapter 32, page 9
 
-Chapter 32, page 9: two speech bubbles and sound effects drawn on the art. Both workflows translate well and lay the
-text out properly, so the original workflow is good enough for pages like this. The difference is the sound effect:
-the original workflow replaces "ぐるん" with "唰" and leaves part of the old strokes; the AI Agent leaves sound
-effects drawn on the art as they are.
+Both translations fit the two speech bubbles. The clearest difference is in the hand-drawn sound effects at the bottom right.
 
-![Easy: chapter 32, page 9 — original, original workflow, and AI Agent side by side](doc/images/agents/compare-easy.jpg)
+![Easy · Chapter 32, page 9 · Original, original workflow and AI Agent](doc/images/agents/2026-12-13/compare-easy.jpg)
 
-#### Normal: narration, asides, and signs together
+#### Normal · Chapter 32, page 3
 
-Chapter 32, page 3: the original workflow merges the narration at the top left with the small aside next to it, and
-shrinks the narration in the second panel to tiny text. The AI Agent puts the aside in its own box with a smaller
-handwriting-style font, keeps the second narration at a normal size, and also gives the signs a handwriting-style
-font.
+The agent kept the aside separate from the narration and made the second caption easier to read. The small aside still touches the border. This page has 12 regions.
 
-![Normal: chapter 32, page 3 — original, original workflow, and AI Agent side by side](doc/images/agents/compare-normal.jpg)
+![Normal · Chapter 32, page 3 · Original, original workflow and AI Agent](doc/images/agents/2026-12-13/compare-normal.jpg)
 
-#### Hard: a title page with a hand-drawn map
+#### Hard · Chapter 42, page 1
 
-Chapter 42, page 1: the top half is the title page (the series logo, the author, and the chapter title); the bottom
-half is a hand-drawn map. Its labels are small, some are written on a slant or over screentone, and one word is drawn
-in two pieces.
+The output has 34 regions, including 11 map annotations. Three items need review. Check the opening narration against the preceding chapter, a faint dashed line and distorted screentone near the stairs.
 
-- **Original workflow:** Text detection finds only 23 blocks of text. Four "バリケード" (barricade) labels, five
-  "テント屋根" (tent roof) labels, "キッチン？" (kitchen?), and others on the map get no box and stay in Japanese.
-  The logo's "ALL UNKNOWN" and the author line "by 7Liquid" are erased and rewritten as "一切未知 7Liquid 著".
-- **AI Agent:** The recall check and the translation agent add the missing boxes, 37 in all, and every map label is
-  translated; slanted labels keep their angle. The logo and the author stay as drawn; only the chapter title is
-  translated.
-- **AI Agent's weak spots:** A slanted "tent roof" label in the middle is set upright in large type, and the vertical
-  "barricade" label on the left, which detection cut in two, comes out as one large and one small character. The
-  inpaint review also lists 8 spots of screentone and dashed lines to check by hand; the page has 11 review items in
-  all.
-
-![Hard: chapter 42, page 1 — original, original workflow, and AI Agent side by side](doc/images/agents/compare-hard.jpg)
+![Hard · Chapter 42, page 1 · Original, original workflow and AI Agent](doc/images/agents/2026-12-13/compare-hard.jpg)
 
 ### Close-ups
 
-These are the same areas, magnified.
+#### Hand-drawn sound effects
 
-| Easy: sound effects | Normal: narration and aside |
-| :---: | :---: |
-| ![Bottom right of chapter 32, page 9: the original workflow replaces the sound effect with "唰"; the AI Agent keeps the art](doc/images/agents/detail-easy-sfx.jpg) | ![Left side of chapter 32, page 3: the original workflow merges the narration and the aside and shrinks the second narration; the AI Agent keeps them apart](doc/images/agents/detail-normal-narration.jpg) |
+The original workflow replaced both instances of ぐるん with 唰. The agent kept the original lettering and motion lines.
 
-| Hard: map labels | Hard: logo and author |
-| :---: | :---: |
-| ![The map on chapter 42, page 1: the original workflow leaves most labels in Japanese; the AI Agent translates them, but splits the "barricade" label on the left into two characters](doc/images/agents/detail-hard-map.jpg) | ![The logo on chapter 42, page 1: the original workflow erases "ALL UNKNOWN" and the author and rewrites them; the AI Agent keeps the art](doc/images/agents/detail-hard-logo.jpg) |
+![Hand-drawn sound effects · Original, original workflow and AI Agent](doc/images/agents/2026-12-13/detail-easy-sfx.jpg)
+
+#### Narration and aside
+
+The original workflow merged the aside with the narration and shrank the second caption. The right column shows the separate aside and larger second caption.
+
+![Narration and aside · Original, original workflow and AI Agent](doc/images/agents/2026-12-13/detail-normal-narration.jpg)
+
+#### Map labels
+
+The agent added 路障 (barricade) as a complete word next to the Japanese lettering. Two labels at the lower left are close together and the supply labels in the center are small.
+
+![Map labels · Original, original workflow and AI Agent](doc/images/agents/2026-12-13/detail-hard-map.jpg)
+
+#### Series logo and credit
+
+The original workflow rewrote the logo and author credit. The agent kept “ALL UNKNOWN” and “by 7Liquid”. The full page shows the translated chapter title 文明之味.
+
+![Series logo and credit · Original, original workflow and AI Agent](doc/images/agents/2026-12-13/detail-hard-logo.jpg)
 
 ## How the AI Agent works
 
@@ -162,7 +144,7 @@ The translation agent defines **31 tools**. The available set depends on the OCR
 
 The model can request three new read-only checks as needed.
 
-- **Unclear text.** `zoom` enlarges the original image, `local_ocr` reads the stored hint and `retry_ocr` runs a local recognizer on one region. It supports installed 32px, 48px and 48px CTC models. Other settings use local 48px. The agent still needs to check the image.
+- **Unclear text.** `zoom` enlarges the original image, `local_ocr` reads the stored hint and `retry_ocr` runs a local recognizer on the original crop by default. For faint text, try `contrast: true`. It supports installed 32px, 48px and 48px CTC models. Other settings use local 48px. The agent still needs to check the image.
 - **Uncertain fit.** `preview_render` puts the source next to a locally typeset draft. Blue lines mark the source text box. The bubble may extend farther, so inspect the image before shortening a line.
 - **Inconsistent wording.** `compare_translation` compares a candidate with the draft or the draft with a prior edit. It returns glossary and character name conflicts, voice notes and up to five examples with the same source text.
 
@@ -192,7 +174,7 @@ API reported. "Prompt tokens" include the cached ones, which are usually billed 
 
 ### Three-page retest · 2026-12-13
 
-The current AI Agent workflow translated the same three pages shown above in one batch. The comparison images and original workflow numbers come from the earlier run. The new run used separate conversations per page, a copied glossary, local 48px OCR and proofreading.
+The current AI Agent workflow translated the same three pages shown above in one batch. The right column in each comparison comes from this batch. The new run used separate conversations per page, a copied glossary, local 48px OCR and proofreading.
 
 | Run | Calls | Input | Cached | Uncached | Output | Hit rate |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -215,14 +197,15 @@ The map page had three review items covering prior context, a dashed line and a 
 
 **Tools requested by the model** (successful calls / attempts) · `retry_ocr` unused, `preview_render` 8/8, `compare_translation` unused.
 
-Separate offline checks used 44 previously saved regions on these pages. All 44 previews rendered. Comparing translations worked in 43 regions immediately and in the last one after supplying the missing source. Local OCR returned some text in 37 regions by default and 39 with `contrast: false`. Of 43 regions with a saved source, 3 and 19 respectively matched it exactly after normalization. Saved transcriptions can contain errors, so this measures agreement only.
+Separate offline checks used 44 previously saved regions on these pages. All 44 previews rendered. Comparing translations worked in 43 regions immediately and in the last one after supplying the missing source.
+
+**Offline follow-up** · After this run, `retry_ocr` switched to the original crop by default. It returned text for 39/44 regions, up from 37/44. Of the 43 regions with a saved source, 19 matched exactly after normalization, up from 3. This measures agreement with saved text. OCR accuracy would require verified transcriptions. We tested this change locally.
 
 [Per-call token counts](doc/benchmarks/agents-three-pages-2026-12-13.csv) · [Method and page breakdown in Traditional Chinese](doc/AGENTS_benchmark_2026-12-13.md)
 
-### Original three-page comparison
+### Historical baseline · 2026-11-24
 
-This table is the run behind the comparison images above. The easy and normal pages ran together as one chapter;
-their proofreading and recall check (5 requests in all) are split evenly between the two pages.
+This table retains the earlier figures for both workflows. The [retest](#three-page-retest) covers the new right column. The easy and normal pages ran together as one chapter. Their five shared proofreading and recall requests are split evenly between the two pages.
 
 | | Easy | Normal | Hard | All three |
 | --- | ---: | ---: | ---: | ---: |
