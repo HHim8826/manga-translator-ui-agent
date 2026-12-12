@@ -61,7 +61,9 @@ python -m manga_translator local -i $chapter --agent-redo
 
 ## 離線驗證
 
-2026-12-13 本機整合版離線回歸 **839 項通過**，共 48 個 Agents 測試檔與 14 個相關測試檔，耗時 148.61 秒。有一則既有的 `locale.getdefaultlocale()` 棄用警告。新增工具涵蓋 17 項案例。另依工具、桌面、排版的順序重跑三個測試檔，**65 項通過**，與 839 項範圍重疊。
+**2026-12-13 三頁實測後複驗**　發布版與本機版各 **843 項通過**（153.24 秒、138.39 秒），各有一則既有的 `locale.getdefaultlocale()` 棄用警告。新增的 4 項覆蓋 OCR 對比參數省略、關閉、開啟，以及修圖工具分別修正格號與原因後繼續執行。另將 `Retry-After` 倒數測試固定在收到回應時及一秒後，避免真實時間經過造成偶發失敗。正式倒數邏輯未變。兩個分支的中英文 README 已確認能渲染七張對比圖，58 筆用量加總也與報告一致。
+
+2026-12-13 稍早的本機整合版離線回歸 **839 項通過**，共 48 個 Agents 測試檔與 14 個相關測試檔，耗時 148.61 秒。有一則既有的 `locale.getdefaultlocale()` 棄用警告。新增工具涵蓋 17 項案例。另依工具、桌面、排版的順序重跑三個測試檔，**65 項通過**，與 839 項範圍重疊。
 
 新增[三個工具的測試](../test/test_agent_extra_tools.py)。局部重跑可在下方環境設定後執行 `python -B -m pytest -p no:cacheprovider -q test/test_agent_extra_tools.py test/test_agent_tool_integrity.py test/test_agent_render_check.py`。Qt 測試必須在實際排版前建立 QApplication，避免先建立的 QGuiApplication 無法支援後續桌面元件。另用合成圖在 CPU 驗證已安裝的 48px、48px CTC，兩者均讀出 `TEST`。未使用 32px 實體權重、付費 API、真實作品或 CUDA 批次。
 
