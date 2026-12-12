@@ -20,7 +20,7 @@
 
 ## 重點摘要
 
-先看結論，再看細節：
+**[2026-12-13 同三頁重測](#three-page-retest)**　新版完成 3/3 頁，整批輸入 token 命中 **83.40%**。以下效果、成本與時間為原對比測試及歷史章節的紀錄。
 
 - **效果：** 用簡單、普通、困難三種頁面比較。簡單的對話頁兩種流程差不多；普通頁（旁白、旁註、招牌混在一起），
   AI Agent 會把旁註拆開、讓字維持正常大小，並替招牌和手寫字挑接近原作的字型；困難頁（標題頁加手繪地圖），
@@ -126,16 +126,23 @@ AI Agent 流程把「看懂和決定」交給模型，把「算像素」留給�
 
 ### 翻譯 Agent 的工具
 
-翻譯 Agent 每一步都要呼叫工具，不能直接回一段文字了事。主要的工具如下：
+主翻譯 Agent 定義了 **31 個工具**。每次執行依 OCR、排版引擎和字型樣張的可用情況決定提供哪些工具。AI Agent 頁面的時間軸會顯示工具名稱、框號與結果摘要。
 
-- **看圖：** `get_candidates`（編號過的整頁圖和區域清單）、`zoom`（放大並加上 A1–H8 格線）、`get_neighbors`（前後頁縮圖）、`local_ocr`、`measure_bubble`。
-- **改區域：** `add_region`、`merge_regions`、`split_region`、`skip_region`、`set_reading_order`、`link_regions`。
-- **寫譯文：** `set_text`、`set_line_breaks`、`set_font_style`。
-- **記憶：** `glossary_search`、`glossary_upsert`、`character_get`、`character_upsert`、`story_summary_get`、`story_summary_update`、`search_past_translations`。
-- **收尾：** `flag_for_review`（列進待確認清單）、`mark_page_done`、`budget_status`、`undo`。
+| 任務 | 工具 |
+| --- | --- |
+| 看圖與讀字 | `get_candidates`、`zoom`、`get_neighbors`、`local_ocr`、`retry_ocr` |
+| 調整區域 | `add_region`、`merge_regions`、`split_region`、`fit_region`、`skip_region`、`note_region`、`set_reading_order`、`link_regions` |
+| 翻譯與排版 | `measure_bubble`、`set_text`、`set_line_breaks`、`set_font_style`、`preview_render`、`compare_translation` |
+| 作品記憶 | `glossary_search`、`glossary_upsert`、`character_get`、`character_upsert`、`story_summary_get`、`story_summary_update`、`search_past_translations` |
+| 進度與收尾 | `check_page`、`flag_for_review`、`mark_page_done`、`budget_status`、`undo` |
 
-`mark_page_done` 會先跑程式檢查（例如有沒有框沒譯、小字或手寫字沒放大確認、譯文和術語表不一致），
-並依檢查結果算出這一頁的信心值。信心低於 0.7 的頁會進入待確認清單。
+三個新增的工具都只讀取資料，由模型在需要時呼叫。
+
+- **看不清字**時，`zoom` 放大原圖，`local_ocr` 讀取既有提示，`retry_ocr` 重新辨識單框。支援已安裝的 32px、48px 和 48px CTC。其他設定改用本機 48px。重辨識無法替代看圖複讀。
+- **擔心譯文放不下**時，`preview_render` 並排顯示原圖與本機單框排版。藍線是原文字框，氣泡可能更大。看過預覽後再決定是否縮句或改行。
+- **想核對用語**時，`compare_translation` 對照候選譯文和現稿，或現稿與前一版。它會列出詞庫和角色名衝突、語氣提示，以及最多五筆相同原文的譯例。
+
+`check_page` 可以只用文字查看缺譯、鎖定和待確認項目。`mark_page_done` 會執行完頁檢查。結果信心低於 0.7 的頁面會列入待確認清單。工具在本機執行，結果和預覽圖會隨後續模型請求送出，可能增加用量。
 
 ### 記憶與作品提示檔
 
@@ -148,16 +155,45 @@ Agent 新記下而且真的用在譯文裡的名字和術語會加進這份提�
 
 ### 上下文管理
 
-一段對話最多 40 萬 token。請求超過 30 萬 token 時，會在下一頁開始前壓縮對話；較舊的頁只保留文字，
-最近 5 頁才保留圖片。整頁圖片最長邊會縮到 2048 px（放大的局部圖不縮）。每段對話都有自己的
-`prompt_cache_key`，讓 API 盡量命中快取；回覆用串流接收，所以會在一段時間沒有資料時切斷連線的代理也不會中斷長回覆。
+預設每頁開新對話，帶入記憶與前文譯文。`conversation_pages` 可設為 1 至 5 頁。啟用 `whole_chapter_conversation` 後整話共用一段對話，分段設定暫停生效。對話上限預設 40 萬 token，壓縮門檻 30 萬，整頁圖片最長邊預設 2048 px。API 的提示快取取決於供應商與共用前綴，傳送 `prompt_cache_key` 仍可能沒有命中。
 
 ## Token 用量、時間與費用
 
 這一節的數字都來自實際執行的紀錄（`manga_translator_work/agent/runs/*.jsonl` 和 API 回報的用量）。
 「提示 token」包含命中快取的部分；快取通常以較低的價格計費。
 
-### 這三頁的用量
+<a id="three-page-retest"></a>
+
+### 同三頁重測 · 2026-12-13
+
+本次用新版 AI Agent 一次處理上方三張漫畫頁，採逐頁對話、作品詞庫副本、本機 48px OCR，並開啟校對。上方對比圖與原流程數字保留自舊版測試。
+
+| 批次 | 請求 | 輸入 | 快取命中 | 未命中 | 輸出 | 命中率 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 舊版三頁 | 51 | 1,749,385 | 1,425,664 | 323,721 | 27,603 | 81.50% |
+| 2026-12-13 | 58 | 1,709,515 | 1,425,792 | 283,723 | 25,410 | 83.40% |
+
+這次輸入 token 命中率為 **83.40%**，未達 96% 目標。未命中輸入比舊樣本**少 39,998 個 token（12.36%）**。兩次執行的設定、模型呼叫組合與統計範圍有差異，無法單獨歸因於新增工具。
+
+| 統計範圍 | 請求 | 輸入 | 快取命中 | 未命中 | 輸出 | 命中率 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| API 預檢 | 1 | 5,482 | 0 | 5,482 | 34 | 0.00% |
+| 補漏 | 3 | 25,908 | 0 | 25,908 | 1,568 | 0.00% |
+| 主翻譯 | 25 | 1,134,831 | 997,376 | 137,455 | 16,417 | 87.89% |
+| 修圖審查 | 19 | 404,286 | 330,368 | 73,918 | 2,765 | 81.72% |
+| 校對 | 9 | 132,900 | 98,048 | 34,852 | 4,503 | 73.78% |
+| 前話摘要 | 1 | 6,108 | 0 | 6,108 | 123 | 0.00% |
+| **整批** | 58 | 1,709,515 | 1,425,792 | 283,723 | 25,410 | 83.40% |
+
+第 42 話地圖頁留下 3 項待確認，涉及前話語境、虛線和網點。每頁主翻譯首次請求合計命中 22.45%，後續主翻譯請求命中 91.94%。整批按所有角色的命中 token 總和除以輸入 token 總和計算，所有請求都有用量紀錄。
+
+**模型主動呼叫**（成功次數／呼叫次數）　`retry_ocr` 未呼叫、`preview_render` 8/8、`compare_translation` 未呼叫。
+
+另外對這三頁既有的 44 個區域做本機測試。44 個排版預覽皆成功，43 個區域可直接比對譯文，另一個補上缺少的原文後也成功。OCR 預設有 37 框讀到文字，改用 `contrast: false` 後有 39 框。以 43 框有保存的原文比對，正規化後完全相符的分別有 3 框和 19 框。既有原文也可能有錯，這只能反映一致程度。
+
+[逐次用量 CSV](doc/benchmarks/agents-three-pages-2026-12-13.csv) · [實測方法與逐頁結果](doc/AGENTS_benchmark_2026-12-13.md)
+
+### 原對比圖的三頁用量
 
 下表是上面三張對比圖的那次執行。簡單和普通兩頁是同一話一起跑的，它們的校對和補字檢查（共 5 次請求）平均分給這兩頁。
 
@@ -271,6 +307,7 @@ AI Agent 頁面也可以用 **開啟執行紀錄** 回放以前的執行。
 
 | 選項 | 做什麼 |
 | --- | --- |
+| 只重試輸出 | 使用現有譯文渲染待輸出的頁面，保留其他待辦。 |
 | 補做沒做成的步驟 | 只重跑上次失敗的步驟（例如 API 用量用盡時沒做成的修圖審查或校對），再重新渲染這些頁。 |
 | 重新檢查 | 不重新檢測也不重翻，保留現有譯文，用目前的規則把完成的頁再看一遍，只重新修圖有變動的地方。你在編輯器改過的框會被鎖住。 |
 | 只處理沒完成的 | 已完成的頁和在別處翻好的頁都不動。 |
@@ -287,9 +324,10 @@ AI Agent 頁面也可以用 **開啟執行紀錄** 回放以前的執行。
 python -m manga_translator local -i <章節資料夾> --config <設定檔.json>
 ```
 
-另外有兩個參數可以處理已經跑過的章節（即使 `cli.agent_workflow` 關閉也會走 AI Agent，不支援 `--subprocess`）：
+另外有三個參數可以處理已經跑過的章節（即使 `cli.agent_workflow` 關閉也會走 AI Agent，不支援 `--subprocess`）：
 
 - `--agent-revise`：重新檢查，等同圖形介面的「重新檢查」。
+- `--agent-render-only` 只重試待輸出的頁面，沿用已存譯文，保留其他待辦。
 - `--agent-redo`：補做上次沒做成的步驟。
 
 ### 主要設定
@@ -302,6 +340,11 @@ python -m manga_translator local -i <章節資料夾> --config <設定檔.json>
 | `reasoning_effort` / `review_reasoning_effort` | 空白 | 翻譯和校對／補字和修圖審查的推理強度；空白時不送，用模型預設。 |
 | `max_context_tokens` | 400000 | 一段對話的上限。 |
 | `compact_threshold_tokens` | 300000 | 超過這個大小就在下一頁前壓縮對話。 |
+| `conversation_pages` | 1 | 每段對話的頁數，可設 1 至 5。 |
+| `whole_chapter_conversation` | `false` | 整話共用對話，啟用後忽略分段頁數。 |
+| `context_page_images` | 0 | 在新對話附上的前頁圖片數，最多 3 張。 |
+| `share_review_cache_key` | `false` | 同一話的修圖審查共用快取路由鍵，各頁仍有獨立對話。 |
+| `review_sheet_max_side` | 0 | 修圖審查對照圖的最長邊，0 保留原尺寸。 |
 | `keep_images_last_n_pages` | 5 | 保留圖片的最近頁數。 |
 | `page_image_max_side` | 2048 | 整頁圖片的最長邊；0 表示原尺寸。 |
 | `max_steps_per_page` | 40 | 每頁最多幾次模型呼叫。 |

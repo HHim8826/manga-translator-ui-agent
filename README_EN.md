@@ -23,7 +23,7 @@ also merges a few upstream pull requests that aren't merged upstream yet, and fi
 
 ## Summary
 
-Here are the conclusions first; the details follow.
+**[Three-page retest on 2026-12-13](#three-page-retest)** · The updated agent finished all three pages with **83.40%** of input tokens cached. The results, costs and times below describe the earlier comparison and historical chapters.
 
 - **Results:** Three pages compare an easy, a normal, and a hard case. On a simple dialogue page the two workflows
   are about the same. On a normal page (narration, asides, and signs together), the AI Agent splits asides out of
@@ -150,21 +150,23 @@ translation agent works, to save time.
 
 ### Translation agent tools
 
-The translation agent must call a tool at every step; it can't end a page with a plain text reply. These are the
-main tools:
+The translation agent defines **31 tools**. The available set depends on the OCR and rendering backends and the font sheet. The AI Agent timeline shows each call and a short result.
 
-- **Looking:** `get_candidates` (the numbered page image and region list), `zoom` (a magnified crop with an A1–H8
-  grid), `get_neighbors` (thumbnails of the previous and next pages), `local_ocr`, and `measure_bubble`.
-- **Regions:** `add_region`, `merge_regions`, `split_region`, `skip_region`, `set_reading_order`, and
-  `link_regions`.
-- **Text:** `set_text`, `set_line_breaks`, and `set_font_style`.
-- **Memory:** `glossary_search`, `glossary_upsert`, `character_get`, `character_upsert`, `story_summary_get`,
-  `story_summary_update`, and `search_past_translations`.
-- **Finishing:** `flag_for_review` (adds an item to the review list), `mark_page_done`, `budget_status`, and `undo`.
+| Task | Tools |
+| --- | --- |
+| Read the page | `get_candidates`, `zoom`, `get_neighbors`, `local_ocr`, `retry_ocr` |
+| Adjust regions | `add_region`, `merge_regions`, `split_region`, `fit_region`, `skip_region`, `note_region`, `set_reading_order`, `link_regions` |
+| Translate and typeset | `measure_bubble`, `set_text`, `set_line_breaks`, `set_font_style`, `preview_render`, `compare_translation` |
+| Consult and update memory | `glossary_search`, `glossary_upsert`, `character_get`, `character_upsert`, `story_summary_get`, `story_summary_update`, `search_past_translations` |
+| Check progress and finish | `check_page`, `flag_for_review`, `mark_page_done`, `budget_status`, `undo` |
 
-`mark_page_done` first runs program checks (for example, regions without a translation, small or handwritten text
-that wasn't zoomed in on, and translations that don't follow the glossary) and computes the page's confidence from
-the results. Pages below a confidence of 0.7 go on the review list.
+The model can request three new read-only checks as needed.
+
+- **Unclear text.** `zoom` enlarges the original image, `local_ocr` reads the stored hint and `retry_ocr` runs a local recognizer on one region. It supports installed 32px, 48px and 48px CTC models. Other settings use local 48px. The agent still needs to check the image.
+- **Uncertain fit.** `preview_render` puts the source next to a locally typeset draft. Blue lines mark the source text box. The bubble may extend farther, so inspect the image before shortening a line.
+- **Inconsistent wording.** `compare_translation` compares a candidate with the draft or the draft with a prior edit. It returns glossary and character name conflicts, voice notes and up to five examples with the same source text.
+
+`check_page` lists missing, locked and flagged regions in text. `mark_page_done` runs the finishing checks. Pages with a confidence score below 0.7 go on the review list. The tools run locally. Their results and preview images can increase usage on later model requests.
 
 ### Memory and the work's prompt file
 
@@ -179,18 +181,45 @@ added to that prompt file. Existing entries are never changed, and your own vers
 
 ### Context management
 
-One conversation holds at most 400,000 tokens. Once a request is larger than 300,000 tokens, the conversation is
-compacted before the next page; older pages keep their text, and only the last 5 pages keep their images. Whole-page
-images are scaled to at most 2048 px on the longest side (zoomed crops aren't). Each conversation has its own
-`prompt_cache_key` so the API hits its cache as often as possible. Replies are streamed, so a proxy that cuts
-connections that stay silent too long doesn't cut a long reply.
+Each page starts a fresh conversation by default, with memory and earlier translations. Set `conversation_pages` to group one to five pages. Enabling `whole_chapter_conversation` overrides this setting. Defaults are 400,000 tokens per conversation, a 300,000-token compaction threshold and a 2048 px limit on the long side of whole-page images. Cache hits depend on the provider and shared prompt prefix, even when the client sends `prompt_cache_key`.
 
 ## Token usage, time, and cost
 
 All numbers in this section come from real run logs (`manga_translator_work/agent/runs/*.jsonl`) and the usage the
 API reported. "Prompt tokens" include the cached ones, which are usually billed at a lower price.
 
-### These three pages
+<a id="three-page-retest"></a>
+
+### Three-page retest · 2026-12-13
+
+The current AI Agent workflow translated the same three pages shown above in one batch. The comparison images and original workflow numbers come from the earlier run. The new run used separate conversations per page, a copied glossary, local 48px OCR and proofreading.
+
+| Run | Calls | Input | Cached | Uncached | Output | Hit rate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original sample | 51 | 1,749,385 | 1,425,664 | 323,721 | 27,603 | 81.50% |
+| 2026-12-13 | 58 | 1,709,515 | 1,425,792 | 283,723 | 25,410 | 83.40% |
+
+The cache covered **83.40%** of input tokens and missed the 96% target. The batch used **39,998 fewer uncached input tokens** (12.36%) than the earlier sample. The runs differ in settings, request mix and usage tracking. They cannot isolate the effect of any single tool.
+
+| Scope | Calls | Input | Cached | Uncached | Output | Hit rate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| API check | 1 | 5,482 | 0 | 5,482 | 34 | 0.00% |
+| Recall | 3 | 25,908 | 0 | 25,908 | 1,568 | 0.00% |
+| Translation | 25 | 1,134,831 | 997,376 | 137,455 | 16,417 | 87.89% |
+| Inpaint review | 19 | 404,286 | 330,368 | 73,918 | 2,765 | 81.72% |
+| Proofreading | 9 | 132,900 | 98,048 | 34,852 | 4,503 | 73.78% |
+| Synopsis | 1 | 6,108 | 0 | 6,108 | 123 | 0.00% |
+| **Total** | 58 | 1,709,515 | 1,425,792 | 283,723 | 25,410 | 83.40% |
+
+The map page had three review items covering prior context, a dashed line and a halftone pattern. The first translation call on each page had a combined hit rate of 22.45%. Later translation calls reached 91.94%. Both are included in the batch rate, along with the other roles. Every API attempt reported usage.
+
+**Tools requested by the model** (successful calls / attempts) · `retry_ocr` unused, `preview_render` 8/8, `compare_translation` unused.
+
+Separate offline checks used 44 previously saved regions on these pages. All 44 previews rendered. Comparing translations worked in 43 regions immediately and in the last one after supplying the missing source. Local OCR returned some text in 37 regions by default and 39 with `contrast: false`. Of 43 regions with a saved source, 3 and 19 respectively matched it exactly after normalization. Saved transcriptions can contain errors, so this measures agreement only.
+
+[Per-call token counts](doc/benchmarks/agents-three-pages-2026-12-13.csv) · [Method and page breakdown in Traditional Chinese](doc/AGENTS_benchmark_2026-12-13.md)
+
+### Original three-page comparison
 
 This table is the run behind the comparison images above. The easy and normal pages ran together as one chapter;
 their proofreading and recall check (5 requests in all) are split evenly between the two pages.
@@ -314,6 +343,7 @@ When you start a chapter the AI Agent already worked on, the app asks what to do
 
 | Option | What it does |
 | --- | --- |
+| Retry output only | Render pending pages using saved translations and keep other steps pending. |
 | Redo the steps not done | Reruns only the steps that failed last time (for example, an inpaint review or proofreading that failed when the API usage limit ran out), then renders those pages again. |
 | Check again | Doesn't detect or translate again. Keeps the translations, looks at the finished pages again with the current rules, and inpaints again only where something changed. The boxes you changed in the editor are locked. |
 | Only the pages not done | Leaves finished pages and pages translated elsewhere alone. |
@@ -331,10 +361,11 @@ Set `cli.agent_workflow` to `true` in the config file, and the `local` mode uses
 python -m manga_translator local -i <chapter folder> --config <config.json>
 ```
 
-Two more options work on chapters that already ran (they use the AI Agent even with `cli.agent_workflow` off, and
+Three more options work on chapters that already ran (they use the AI Agent even with `cli.agent_workflow` off, and
 don't support `--subprocess`):
 
 - `--agent-revise`: checks the chapter again, like **Check again** in the desktop app.
+- `--agent-render-only` renders pending pages from saved translations and leaves other pending work intact.
 - `--agent-redo`: redoes the steps that weren't done last time.
 
 ### Main settings
@@ -348,6 +379,11 @@ the **Settings** page.
 | `reasoning_effort` / `review_reasoning_effort` | empty | Reasoning effort for translation and proofreading / for the recall check and inpaint review; empty sends none, so the model's default applies. |
 | `max_context_tokens` | 400000 | The limit of one conversation. |
 | `compact_threshold_tokens` | 300000 | Compacts the conversation before the next page once a request is this large. |
+| `conversation_pages` | 1 | Pages per conversation, from 1 to 5. |
+| `whole_chapter_conversation` | `false` | Carry the conversation across a chapter, overriding the page count. |
+| `context_page_images` | 0 | Include up to three earlier page images in a new conversation. |
+| `share_review_cache_key` | `false` | Share a routing key across inpaint reviews in one chapter. Each page keeps a separate conversation. |
+| `review_sheet_max_side` | 0 | Maximum long side of the review sheet in pixels. Zero keeps the original size. |
 | `keep_images_last_n_pages` | 5 | How many recent pages keep their images. |
 | `page_image_max_side` | 2048 | Longest side of whole-page images; 0 sends them at full size. |
 | `max_steps_per_page` | 40 | Model calls allowed per page. |

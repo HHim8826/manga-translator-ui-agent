@@ -1,5 +1,7 @@
 # AI Agents 交接與驗收
 
+> **2026-12-13 更新**　[三頁實測](AGENTS_benchmark_2026-12-13.md)已完成，整批命中率為 **83.40%**，未達 96% 目標。下文的歷史基準與離線驗證均保留原始時間範圍。
+
 **2026-12-13 更新 · Windows / Qt / CLI**　[審查與修正對照](REVIEW_agents_2026-12-12.md#delivery) · [中文使用指南](USAGE.md#ai-agent-续跑与检查) · [English guide](en/USAGE.md#ai-agent-recovery-and-review)
 
 ## 先看結論
