@@ -581,4 +581,3 @@ def test_api_ocr_exhaustion_raises_and_cancels_sibling_regions(monkeypatch):
 
     assert elapsed < 2.0
     assert len(closed_clients) == 2
-

@@ -73,7 +73,8 @@ def test_the_last_error_is_kept_without_its_request(monkeypatch):
     kept = rotation._LAST_ERRORS["test-k1"]
     assert isinstance(kept, rotation.KeptAPIError) and kept.__traceback__ is None
     assert not hasattr(kept.response, "request") and kept.status_code == 429 and kept.kind == "RateLimitError"
-    assert "429" in str(kept) and quota_reset_seconds(kept) == 792
+    assert "429" in str(kept) and quota_reset_seconds(kept, now=kept.received) == 792
+    assert quota_reset_seconds(kept, now=kept.received + 1) == 791
     assert quota_reset_seconds(rotation.KeptAPIError(_limit(seconds=None, retry_after=30))) == 30
 
 

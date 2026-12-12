@@ -31,6 +31,12 @@ class AgentSettings(BaseModel):
     (``AgentRunner.run_page``): every request resends the conversation, and on 131 pages of real runs
     the carried pages made the translation agent's requests 2.6 times as big (391k tokens a page; about
     150k starting each page afresh)."""
+    conversation_pages: int = Field(default=1, ge=1, le=5)
+    """When whole-chapter mode is off, restart the conversation every N pages."""
+    share_review_cache_key: bool = False
+    """Reuse the routing key within a chapter. Each page keeps a separate conversation."""
+    review_sheet_max_side: int = Field(default=0, ge=0, le=2048)
+    """Optional longest side of the review contact sheets. Zero preserves full detail."""
     context_page_images: int = Field(default=0, ge=0, le=3)
     """With ``whole_chapter_conversation`` off, each page also gets the images of this many translated
     pages before it (``AgentRunner.context_images``), so the agent sees who is who and who speaks to

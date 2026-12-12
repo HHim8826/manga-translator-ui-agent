@@ -84,6 +84,6 @@ def test_styles_of_earlier_chapters_move_off_thin_fonts(tmp_path):
     styles = runner.memory.font_styles
     assert styles["明體旁白"] == {"font": "Noto Serif TC", "reason": "明體", "page": "", "from": "第35話"}
     assert styles["細明註解"]["font"] == "" and styles["手寫"]["font"] == "AR TianniuB5"
-    text = runner.preamble[1]["content"][0]["text"]
+    text = runner.preamble[1]["content"][-1]["text"]
     assert "- 明體旁白: font 1 (Noto Serif TC) (明體)" in text and "MingLiU" not in text
     events.close()

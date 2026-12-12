@@ -70,7 +70,7 @@ def test_openai_missing_choices_is_still_an_error(monkeypatch):
 
 def test_gemini_blank_region_returns_empty(monkeypatch):
     _run_once(monkeypatch)
-    response = SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=[]))], text="")
+    response = SimpleNamespace(candidates=[SimpleNamespace(finish_reason="STOP", content=SimpleNamespace(parts=[]))], text="")
     assert _recognize(_make(ModelGeminiOCR), response) == ""
 
 

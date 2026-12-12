@@ -42,6 +42,9 @@ def write_json_atomic(path: str, data: Any) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=2)
         os.replace(tmp, path)
+        if path and str(path).endswith("_translations.json"):
+            from .work_memory import invalidate_page
+            invalidate_page(path)
     except BaseException:
         if os.path.exists(tmp):
             os.remove(tmp)
@@ -237,6 +240,16 @@ class AgentMemory:
         write_json_atomic(self._characters_path, self.characters)
         if story or self.story:
             self.story_update(story)
+
+    def restore(self, before: dict) -> None:
+        """Roll back only the chapter memory changes of a discarded page."""
+        for field, path in (("glossary", self._glossary_path), ("characters", self._characters_path),
+                            ("font_styles", self._styles_path)):
+            if getattr(self, field) != before[field]:
+                write_json_atomic(path, before[field])
+                setattr(self, field, before[field])
+        if self.story != before["story"]:
+            self.story_update(before["story"])
 
     def counts(self) -> Dict[str, int]:
         return {"glossary": len(self.glossary), "characters": len(self.characters),

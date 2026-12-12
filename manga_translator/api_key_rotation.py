@@ -520,7 +520,7 @@ async def run_with_api_candidates(
                 f"{provider_name}: every API candidate is cooling down after a rate limit; "
                 f"waiting {wait:.0f}s for {operation_name}..."
             )
-            await asyncio.sleep(wait + 0.05)
+            await _sleep_with_cancel_check(wait + 0.05, cancel_check)
             candidates = iter_api_candidates(endpoints, strategy)
     if not candidates:
         _wait, cause = _cooling_down(endpoints)

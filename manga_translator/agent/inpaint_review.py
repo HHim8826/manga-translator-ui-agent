@@ -18,7 +18,6 @@ import copy
 import inspect
 import json
 import logging
-import os
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -30,7 +29,7 @@ from .inpaint import FILL, Attempt, InpaintBackend, InpaintError, InpaintPage, U
 from . import json_guard
 from .page import PageDoc, Region
 from .settings import AgentSettings
-from .store import AgentStore, write_json_atomic
+from .store import AgentStore
 from .store import page_stem
 from .tools import CELL, REASON, Tool, ToolRegistry, ToolResult, _obj
 
@@ -543,7 +542,7 @@ class InpaintReviewer:
                                {"type": "image_url", "image_url": {"url": images.data_url(overview, max_side=1280),
                                                                    "detail": self.settings.image_detail}}]
         for sheet in contact_sheets(page, composite):
-            content.append({"type": "image_url", "image_url": {"url": images.data_url(sheet), "detail": "high"}})
+            content.append({"type": "image_url", "image_url": {"url": images.data_url(sheet, max_side=self.settings.review_sheet_max_side or None), "detail": "high"}})
         return {"role": "user", "content": content}
 
     async def review_page(self, image_path: str) -> Dict[str, Any]:
@@ -585,12 +584,17 @@ class InpaintReviewer:
             if self.should_stop():
                 raise AgentStopped()
             session.steps = step + 1
-            reply = await self.client.complete(messages, registry.schemas(), "required",
-                                               effort=self.settings.review_reasoning_effort,
-                                               cache_key=f"inpaint-{stem}")
+            from .usage import fits, for_page
+            if not fits(messages, registry.schemas(), self.settings):
+                raise ValueError("inpaint context limit before request")
+            reply = await for_page(self.client, stem, messages, registry.schemas(), "required",
+                                   effort=self.settings.review_reasoning_effort,
+                                   cache_key="inpaint" if self.settings.share_review_cache_key else f"inpaint-{stem}")
             for key in ("prompt_tokens", "completion_tokens", "cached_tokens"):
                 self.totals[key] += getattr(reply, key)
             self.totals["requests"] += 1
+            if reply.prompt_tokens > self.settings.max_context_tokens:
+                raise ValueError("inpaint context limit")
             assistant: Dict[str, Any] = {"role": "assistant", "content": reply.content or None}
             if reply.tool_calls:
                 assistant["tool_calls"] = [{"id": c.id, "type": "function",
@@ -607,6 +611,12 @@ class InpaintReviewer:
                     args = {"_raw": call.arguments}
                 self.events.emit("tool_call", page=stem, agent="inpaint", tool=call.name, args=_compact_args(args),
                                  reason=args.get("reason", "") if isinstance(args, dict) else "")
+                if session.finished:
+                    self.events.emit("tool_result", page=stem, agent="inpaint", tool=call.name,
+                                     ok=False, summary="Not run: finish_review already completed", images=0)
+                    messages.append({"role": "tool", "tool_call_id": call.id,
+                                     "content": "Not run: finish_review already finished this page."})
+                    continue
                 result = await registry.aexecute(call.name, call.arguments)
                 self.events.emit("tool_result", page=stem, agent="inpaint", tool=call.name, ok=result.ok,
                                  summary=result.summary, images=len(result.images))
@@ -651,8 +661,7 @@ class InpaintReviewer:
         entry = data[doc.key]
         entry["mask_raw"] = encode_mask(page.final_mask())
         entry["mask_is_refined"] = True
-        write_json_atomic(doc.json_path, data)
-        json_guard.note(doc.json_path)
+        json_guard.commit(doc.json_path, data)
 
         candidates = page.save_candidates(self.store.candidates_dir(stem))
         side = self.store.load_sidecar(stem) or {}
@@ -683,6 +692,7 @@ class InpaintReviewer:
                          confidence=confidence, flags=len(flags), steps=session.steps, usage=usage,
                          image=doc.image_path, inpainted=inpainted)
         return {"page": stem, "image": doc.image_path, "status": "reviewed", "units": len(page.units),
+                "finished": session.finished,
                 "retried": retried, "filled": filled, "flagged": flagged, "score": score, "confidence": confidence}
 
     async def run(self, image_paths: Sequence[str]) -> List[Dict[str, Any]]:

@@ -171,6 +171,9 @@ class AgentsPage(QWidget):
         built from it and the totals."""
         self._finished_runs: Dict[str, dict] = {}
         self._requests = 0
+        self._attempts = {}
+        self._pending_steps = {}
+        self._milestones = []
         """Model requests of every agent: translator and recall, inpaint review, proofreading."""
         self._rendering: Dict[str, int] = {}
         self._unrendered = 0
@@ -215,12 +218,14 @@ class AgentsPage(QWidget):
 
         header = CardWidget(self)
         head = QVBoxLayout(header)
-        head.setContentsMargins(16, 12, 16, 12)
-        head.setSpacing(8)
+        head.setContentsMargins(16, 10, 16, 10)
+        head.setSpacing(4)
         self.title_label = SubtitleLabel(header)
         self.subtitle_label = CaptionLabel(header)
         self.subtitle_label.setWordWrap(True)
-        head.addWidget(self.title_label)
+        title_row = QHBoxLayout()
+        title_row.addWidget(self.title_label, 1)
+        head.addLayout(title_row)
         head.addWidget(self.subtitle_label)
 
         row = QHBoxLayout()
@@ -237,6 +242,12 @@ class AgentsPage(QWidget):
         row.addWidget(self.context_label)
         row.addWidget(self.context_bar)
         head.addLayout(row)
+        self.progress_label = CaptionLabel(header)
+        self.cache_label = CaptionLabel(header)
+        for label in (self.progress_label, self.cache_label):
+            label.setWordWrap(True)
+            head.addWidget(label)
+        self._early_attempts = {}
 
         actions_box = QWidget(header)
         actions = FlowLayout(actions_box, isTight=True)  # the buttons wrap on a narrow page
@@ -255,10 +266,21 @@ class AgentsPage(QWidget):
         self.live_button = PushButton(header)
         self.live_button.clicked.connect(self._back_to_live)
         self.live_button.hide()
+        self.preview_toggle = CheckBox(header)
+        title_row.addWidget(self.preview_toggle)
+        self.preview_toggle.setChecked(True)
+        self.preview_toggle.stateChanged.connect(lambda *_: self.preview.setVisible(self.preview_toggle.isChecked()))
+        self.missing_output = CheckBox(header)
+        self.missing_output.stateChanged.connect(lambda *_: self._filter_outputs())
+        self.memory_button = PushButton(header)
+        self.memory_button.clicked.connect(self._review_memory)
+        self.compare_button = PushButton(header)
+        self.compare_button.clicked.connect(self._compare_runs)
         self.problems_only = CheckBox(header)
         self.problems_only.stateChanged.connect(lambda *_: self._apply_filter())
         for button in (self.stop_button, self.editor_button, self.output_button, self.open_log_button,
-                       self.live_button, self.problems_only):
+                       self.live_button, self.problems_only, self.missing_output, self.compare_button,
+                       self.memory_button):
             actions.addWidget(button)
         head.addWidget(actions_box)
         root.addWidget(header)
@@ -324,17 +346,21 @@ class AgentsPage(QWidget):
             return
         self._mode = mode
         narrow = mode != "wide"
+        self.preview_toggle.setVisible(mode == "stacked")
+        self.preview.setVisible(mode != "stacked" or self.preview_toggle.isChecked())
+        for key in self._items:
+            self._update_item(key)
         self.context_bar.setFixedWidth(110 if narrow else 180)
-        clock = self.timeline.fontMetrics().horizontalAdvance("00:00:00") + 18
+        clock = self.timeline.fontMetrics().horizontalAdvance("00:00:00") + 42
         page = self.timeline.fontMetrics().horizontalAdvance("0000") + 22
-        for column, size in enumerate((clock, page, 130 if narrow else 150, 240 if narrow else 280)):
+        for column, size in enumerate((clock, page, 130 if narrow else 138, 240 if narrow else 150)):
             self.timeline.setColumnWidth(column, size)
         self.timeline.setColumnHidden(0, narrow)  # the time: in the page's tooltip and the picked row's text
         unlimited = 16777215
         self.page_list.setMaximumWidth(unlimited if mode == "wide" else 150)
         # a manga page is tall: a slim preview beside the timeline still shows it whole
         self.preview.setMaximumWidth(260 if mode == "narrow" else unlimited)
-        self.preview.canvas.setMinimumHeight(140 if mode == "stacked" else 260)
+        self.preview.canvas.setMinimumHeight(140 if mode == "stacked" else 220 if narrow else 260)
         self.work_splitter.setOrientation(Qt.Orientation.Vertical if mode == "stacked" else Qt.Orientation.Horizontal)
         if mode == "wide":
             self.splitter.setSizes([230, max(600, width - 230)])
@@ -348,6 +374,11 @@ class AgentsPage(QWidget):
         self.title_label.setText(self._t("Agents"))
         self._show_subtitle()
         self.problems_only.setText(self._t("Agents Problems Only"))
+        self.preview_toggle.setText(self._t("Agents Toggle Preview"))
+        self.missing_output.setText(self._t("Agents Missing Output"))
+        self.compare_button.setText(self._t("Agents Compare"))
+        self.memory_button.setText(self._t("Agents Review Memory"))
+        self._refresh_metrics()
         self.open_log_button.setText(self._t("Agents Open Run Log"))
         self.stop_button.setText(self._t("Stopping...") if self._stopping else self._t("Agents Stop"))
         self.editor_button.setText(self._t("Agents Open In Editor"))
@@ -483,7 +514,8 @@ class AgentsPage(QWidget):
             self._stage = ""
         new_run = event.get("type") == "run_start" and (not event.get("batch") or event.get("batch") != self._live_batch)
         if new_run:
-            self._live_events = []
+            self._live_events = [item for item in self._live_events if item.get("type") == "api_attempt"
+                                 and item.get("run") == event.get("run")]
             self._live_batch = event.get("batch")
             if self._viewing_log:  # a new run takes the page back from the old log
                 self._viewing_log = ""
@@ -543,9 +575,42 @@ class AgentsPage(QWidget):
         self._update_actions()
 
     def _handle(self, event: dict) -> None:
+        if not isinstance(event, dict):
+            return
         kind = event.get("type")
+        self._consume(event)
+        if kind in ("run_start", "page_start", "page_done", "proofread_done", "inpaint_done",
+                    "flag", "run_end", "render_done", "stopped"):
+            self._milestones.append({k: event[k] for k in
+                                     ("type", "ts", "run", "chapter", "pages", "page", "flags", "result")
+                                     if k in event})
+        if kind in ("proofread_done", "page_done", "render_done", "render_start", "run_end", "run_start", "pending_steps",
+                    "api_attempt", "stopped", "error") and not self._replaying:
+            self._refresh_metrics()
+
+    def _consume(self, event: dict) -> None:
+        kind = event.get("type")
+        run = str(event.get("run") or "")
+        if kind == "api_attempt":
+            if not isinstance(event.get("attempt_id"), str):
+                return
+            if run in self._chapters:
+                self._attempts[event.get("attempt_id")] = event
+            else:
+                self._early_attempts.setdefault(run, []).append(event)
+            return
+        if kind == "pending_steps" or isinstance(event.get("pending"), dict):
+            self._pending_steps[run] = {step: list(pages) for step, pages in
+                                        event.get("steps", event.get("pending", {})).items()
+                                        if isinstance(pages, list)}
+            for key in self._run_pages(run):
+                self._update_item(key)
+            if kind == "pending_steps":
+                return
         if kind == "run_start":
             self._start_chapter(event)
+            for item in self._early_attempts.pop(run, []):
+                self._attempts[item.get("attempt_id")] = item
             return
         page = self._key(event)
         run = str(event.get("run") or "")
@@ -683,6 +748,13 @@ class AgentsPage(QWidget):
             self._requests += _requests(event)
             self._proofreading = False
             self._proof_saved()
+            outcomes = event.get("outcomes")
+            if isinstance(outcomes, dict):
+                for key in self._run_pages(run):
+                    info = self._pages[key]
+                    outcome = outcomes.get(info["stem"])
+                    if outcome is not None:
+                        info["proofread"] = outcome in ("done", "empty")
             flagged = int(event.get("flagged") or 0)
             unfinished = event.get("finished") is False and bool(event.get("redo"))  # stopped at its step limit
             note = str(event.get("note") or "")
@@ -762,6 +834,16 @@ class AgentsPage(QWidget):
             elif self._finished is not None:
                 self.status_label.setText(self._finished_status())
         elif kind == "render_done":
+            if page in self._pages:
+                saved = event.get("result", "saved") == "saved"
+                self._pages[page]["output_saved"] = saved
+                waiting = self._pending_steps.setdefault(run, {}).setdefault("render", [])
+                stem = self._pages[page]["stem"]
+                if saved and stem in waiting:
+                    waiting.remove(stem)
+                elif not saved and stem not in waiting and event.get("result") != "skipped":
+                    waiting.append(stem)
+                self._update_item(page)
             result = str(event.get("result") or "saved")  # logs from before the result: saved
             output = event.get("output") or ""
             if result == "saved":
@@ -825,6 +907,8 @@ class AgentsPage(QWidget):
                 self._set_page(page, state="done")
                 self._show_finished_if_idle()
         elif kind == "page_done":
+            if page in self._pages:
+                self._pages[page]["translated"] = event.get("status", "done") == "done"
             self._set_page(page, state=event.get("status") or "done", flags=event.get("flags"),
                            confidence=event.get("confidence"))
             self._update_memory(event.get("memory"))
@@ -869,7 +953,7 @@ class AgentsPage(QWidget):
             done = sum(1 for info in self._pages.values() if info.get("state") == "done")
             pages = len(self._order)
         key = "Agents Stopped Status" if self._stopped else "Agents Finished"
-        text = self._t(key, done=done, pages=pages, flagged=flagged, requests=self._requests)
+        text = self._t(key, done=done, pages=pages, flagged=flagged, requests=len(self._attempts) or self._requests)
         if self._failed:
             text += self._t("Agents Finished Failed")
         if self._unrendered:
@@ -916,6 +1000,7 @@ class AgentsPage(QWidget):
         finally:
             self._replaying = False
             self.timeline.setUpdatesEnabled(True)
+        self._refresh_metrics()
         if follow or self._replay_reset:
             self.timeline.scrollToBottom()
         self._update_actions()
@@ -1003,6 +1088,9 @@ class AgentsPage(QWidget):
         self._finished_runs = {}
         self._finished = None
         self._requests = 0
+        self._attempts = {}
+        self._pending_steps = {}
+        self._milestones = []
         self._unrendered = 0
         self._render_skipped = self._render_failed = 0
         self._stopped = self._failed = False
@@ -1071,7 +1159,9 @@ class AgentsPage(QWidget):
     def _apply_filter_to(self, row: QTreeWidgetItem) -> None:
         page_ok = self._page_filter == ALL_PAGES or row.data(0, Qt.ItemDataRole.UserRole) == self._page_filter
         problem_ok = not self.problems_only.isChecked() or bool(row.data(0, Qt.ItemDataRole.UserRole + 1))
-        row.setHidden(not (page_ok and problem_ok))
+        key = row.data(0, Qt.ItemDataRole.UserRole)
+        output_ok = not self.missing_output.isChecked() or not self._pages.get(key, {}).get("output_saved")
+        row.setHidden(not (page_ok and problem_ok and output_ok))
 
     def _apply_filter(self) -> None:
         for index in range(self.timeline.topLevelItemCount()):
@@ -1105,13 +1195,144 @@ class AgentsPage(QWidget):
         else:
             self._update_item(page)
 
+    def _steps(self, info):
+        return [step for step, pages in self._pending_steps.get(info.get("run"), {}).items()
+                if info.get("stem") in pages]
+
+    def _filter_outputs(self):
+        if self.missing_output.isChecked():
+            self.page_list.setCurrentRow(0)
+        for key in self._items:
+            self._update_item(key)
+        self._apply_filter()
+
+    def _refresh_metrics(self):
+        from manga_translator.agent.usage import rate, summarize
+        pages = list(self._pages.values())
+        total = len(pages)
+        self.progress_label.setText(self._t(
+            "Agents Progress Summary", total=total, done=sum(bool(p.get("translated")) for p in pages),
+            saved=sum(bool(p.get("output_saved")) for p in pages),
+            reviewed=sum(bool(p.get("proofread")) for p in pages)
+            if any("proofread" in p for p in pages) else "—",
+            pending=sum(bool(self._steps(p)) for p in pages)))
+        attempts = list(self._attempts.values())
+        counts = summarize(attempts)
+        unknown = self._t("Agents No Usage")
+        self.cache_label.setText(self._t(
+            "Agents Cache", rate=rate(counts, unknown), known=counts["known"], total=counts["requests"],
+            miss=f"{counts['uncached'] / total:,.0f}" if total and counts["known"] else "—"))
+        rows = []
+        for role in sorted({str(e.get("agent")) for e in attempts}):
+            item = summarize(e for e in attempts if e.get("agent") == role)
+            rows.append(f"{role}   {rate(item, unknown)}   {item['known']}/{item['requests']}")
+        self.cache_label.setToolTip("\n".join(rows) or unknown)
+
+    def _review_memory(self):
+        from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QPlainTextEdit, QComboBox, QMessageBox
+        from manga_translator.agent.synopses import Synopses, SYNOPSES
+        from manga_translator.agent.work_memory import _layers, _where
+        title = self._t("Agents Review Memory")
+        path, _ = QFileDialog.getOpenFileName(self, title, self._log_folder(), f"{title} ({SYNOPSES})")
+        if not path or os.path.basename(path) != SYNOPSES:
+            return
+        folder = os.path.dirname(path)
+        store = Synopses(folder)
+        known = store.load()
+        layers = {_where(source): layer.data() for _, source, layer in _layers(folder)}
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.resize(640, 540)
+        layout = QVBoxLayout(dialog)
+        choices = QComboBox(dialog)
+        for key, entry in known.items():
+            if isinstance(entry, dict) and isinstance(entry.get("synopsis"), str):
+                choices.addItem(f"{entry.get('name')} · {entry.get('lang') or '—'} · {key}", key)
+        if not choices.count():
+            QMessageBox.information(self, title, self._t("Agents Empty Memory"))
+            return
+        layout.addWidget(choices)
+        source = QPlainTextEdit(dialog)
+        source.setReadOnly(True)
+        layout.addWidget(source)
+        text = QPlainTextEdit(dialog)
+        layout.addWidget(text)
+        drafts = {}
+        def load():
+            key = choices.currentData()
+            source.setPlainText(json.dumps(layers.get(key, {}), ensure_ascii=False, indent=2))
+            text.setPlainText(drafts.get(key, known[key]["synopsis"]))
+        def remember():
+            drafts[choices.currentData()] = text.toPlainText()
+        choices.currentIndexChanged.connect(load)
+        text.textChanged.connect(remember)
+        load()
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.rejected.connect(dialog.reject)
+        def save(regenerate=False):
+            key = choices.currentData()
+            try:
+                store.correct(key, known[key], None if regenerate else text.toPlainText())
+            except (OSError, ValueError, TimeoutError) as exc:
+                QMessageBox.warning(dialog, title, str(exc))
+                return
+            dialog.accept()
+        buttons.accepted.connect(save)
+        rebuild = buttons.addButton(self._t("Agents Rebuild Synopsis"), QDialogButtonBox.ButtonRole.ActionRole)
+        rebuild.clicked.connect(lambda: save(True))
+        layout.addWidget(buttons)
+        dialog.exec()
+
+    def _compare_runs(self):
+        from PyQt6.QtWidgets import QMessageBox
+        from manga_translator.agent.usage import profile, rate, summarize
+        path, _ = QFileDialog.getOpenFileName(self, self._t("Agents Compare"), self._log_folder(),
+                                              self._t("Agents Run Log Filter"))
+        if not path:
+            return
+        invalid = []
+        try:
+            events = agent_events.read_events(path, invalid=invalid)
+        except OSError as exc:
+            self.status_label.setText(str(exc))
+            return
+        a, b = profile(self._milestones), profile(events)
+        if not b["names"]:
+            self.status_label.setText(self._t("Agents Bad Log"))
+            return
+        report = []
+        if invalid or not any(e["type"] == "run_end" for e in events):
+            report.append(self._t("Agents Partial Log"))
+        if a["names"] != b["names"]:
+            report.append(self._t("Agents Different Pages"))
+        for name, attempts, stats in (("A", self._attempts.values(), a),
+                                      ("B · " + os.path.basename(path), events, b)):
+            n = len(stats["names"])
+            counts = summarize(attempts)
+            report.append(name + "\n" + self._t(
+                "Agents Cache", rate=rate(counts, self._t("Agents No Usage")),
+                known=counts["known"], total=counts["requests"],
+                miss=f"{counts['uncached']/n:,.0f}" if n and counts["known"] else "—") + "\n" + self._t(
+                "Agents Compare Stats", saved=stats["saved"], total=n, flags=stats["flags"],
+                retries=counts["retries"] if counts["requests"] else "—",
+                p50=stats["p50"] if stats["p50"] is not None else "—",
+                p95=stats["p95"] if stats["p95"] is not None else "—",
+                seconds=stats["seconds"] if stats["seconds"] is not None else "—"))
+        QMessageBox.information(self, self._t("Agents Compare"), "\n\n".join(report))
+
     def _page_text(self, key: str) -> str:
         info = self._pages.get(key, {})
         state = self._t(PAGE_STATE_KEYS.get(info.get("state", "waiting"), "Agent Page Waiting"))
-        text = f"{info.get('stem') or key} · {state}"
+        text = str(info.get("stem") or key)
+        compact = self._mode in ("narrow", "stacked")
+        if info.get("flags") and compact:
+            text += f" · ! {info['flags']}"
+        if self._steps(info):
+            text += " · " + self._t("Agents Pending")
+        text += " · " + state
         if info.get("confidence") is not None:
             text += " · " + self._t("Agents Page Confidence", percent=round(info["confidence"] * 100))
-        if info.get("flags"):
+        if info.get("flags") and not compact:
             text += " · " + self._t("Agents Flag Count", count=info["flags"])
         return text
 
@@ -1122,6 +1343,11 @@ class AgentsPage(QWidget):
             self._rebuild_page_list()
             return
         item.setText(self._page_text(key))
+        info = self._pages[key]
+        item.setHidden(self.missing_output.isChecked() and bool(info.get("output_saved")))
+        from .agent_rerun import STEP_KEYS
+        names = [self._t(title) for step, title in STEP_KEYS if step in self._steps(info)]
+        item.setToolTip(self._page_text(key) + ("\n" + " · ".join(names) if names else ""))
         state = self._pages.get(key, {}).get("state")
         if state in ("error", "incomplete", "stopped", "redo_failed", *HELD_STATES):
             paint_status(item, ERROR if state in ("error", "inpaint_failed") else WARN)
@@ -1220,7 +1446,14 @@ class AgentsPage(QWidget):
     def open_run_log(self, path: str) -> None:
         """Show an old run; live events of a run going on meanwhile are kept for "back to the current run"."""
         try:
-            events = agent_events.read_events(path)
+            invalid = []
+            events = agent_events.read_events(path, invalid=invalid)
+            header = next((event for event in events if event.get("type") != "api_attempt"), None)
+            if (not header or header.get("type") != "run_start"
+                    or not isinstance(header.get("pages"), list)
+                    or not all(isinstance(name, str) for name in header["pages"])):
+                self.status_label.setText(self._t("Agents Bad Log"))
+                return
         except OSError as exc:
             self.status_label.setText(str(exc))
             return
@@ -1230,3 +1463,5 @@ class AgentsPage(QWidget):
         self._batch = None  # a log on its own, not the next chapter of the run shown now
         self.replay(events)
         self._show_subtitle()  # with the log's chapter, known after its run_start
+        if invalid or not any(event["type"] in ("run_end", "stopped") for event in events):
+            self.status_label.setText(self._t("Agents Partial Log"))

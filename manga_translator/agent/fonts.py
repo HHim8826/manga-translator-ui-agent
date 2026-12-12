@@ -36,7 +36,6 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tup
 import numpy as np
 
 from . import json_guard
-from .store import write_json_atomic
 from .store import page_stem
 
 logger = logging.getLogger("manga_translator.agent")
@@ -1133,8 +1132,7 @@ class FontService:
             for index, fields in new_texts.items():
                 if index < len(saved):
                     saved[index].update(fields)
-            write_json_atomic(json_path, raw)
-            json_guard.note(json_path)
+            json_guard.commit(json_path, raw)
         if changes or borrowed or unfixed or kept:
             side = store.load_sidecar(stem) or {}
             side.pop("version", None)

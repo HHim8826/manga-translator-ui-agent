@@ -220,7 +220,8 @@ def test_agent_defines_font_styles_and_uses_them(tmp_path):
         in first[0]["content"]
     intro = first[1]["content"]
     assert "Font sheet (set_font_style font):" in intro[0]["text"] and "2: AR TianniuB5" in intro[0]["text"]
-    assert "Font styles (set_text style):\n(no font styles yet)" in intro[0]["text"]
+    assert "Font styles (set_text style):\n(no font styles yet)" in intro[-1]["text"]
+    assert "Font styles" not in intro[0]["text"]
     assert intro[1]["image_url"]["url"] == "data:image/png;base64,AAAA"
     results = [m["content"] for m in client.requests[1] if m.get("role") == "tool"]
     assert "Font style '旁白' = Noto Serif TC (added)" in results[0]
@@ -248,7 +249,7 @@ def test_styles_of_earlier_chapters_are_listed_with_their_font_number(tmp_path):
             "招牌": {"font": "Not On The Sheet", "reason": "r"}}
     runner = AgentRunner(AgentSettings(recall_pass=False), ScriptedClient([]), store, events, [image_path], "CHT",
                          fonts=SheetFonts(), font_styles=work)
-    text = runner.preamble[1]["content"][0]["text"]
+    text = runner.preamble[1]["content"][-1]["text"]
     assert "- 手寫: font 2 (AR TianniuB5) (圓珠筆手寫)" in text and "- 招牌: Not On The Sheet (r)" in text
     assert runner.memory.font_styles["手寫"]["from"] == "第33話" and runner.memory.font_styles["招牌"]["from"] == "work"
     # without the font sheet there are no styles

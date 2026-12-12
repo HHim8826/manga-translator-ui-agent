@@ -845,7 +845,12 @@ class ExportService:
                 )
                 f.flush()
                 os.fsync(f.fileno())
-            _atomic_replace_file(temp_path, json_path, logger=self.logger)
+            from manga_translator.agent import json_guard
+            from manga_translator.agent.work_memory import invalidate_page
+            with json_guard.write_lock:
+                _atomic_replace_file(temp_path, json_path, logger=self.logger)
+                json_guard.editor_saved(json_path)
+                invalidate_page(json_path)
             temp_path = None
         finally:
             if temp_path and os.path.exists(temp_path):

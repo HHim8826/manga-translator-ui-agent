@@ -6,7 +6,6 @@ import sys
 from types import SimpleNamespace
 
 import yaml
-from PyQt6 import sip
 from PyQt6.QtCore import QAbstractAnimation, QEvent, QPointF, Qt, QTimer
 from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtTest import QTest
@@ -300,6 +299,10 @@ def test_prompt_preview_rapid_switching_with_gc_theme_and_animations(tmp_path):
         encoding="utf-8",
     )
     files = [str(structured_yaml), str(raw_yaml), str(colorizer_yaml)]
+    # Other test modules keep their QApplication and windows alive. Count only
+    # new widgets from this panel, without hiding leaks by subtracting freed ones.
+    _flush_deferred_deletes(app)
+    previous_widgets = {id(widget) for widget in styleSheetManager.widgets}
 
     panel = PromptPreviewPanel()
     panel.resize(720, 620)
@@ -324,7 +327,7 @@ def test_prompt_preview_rapid_switching_with_gc_theme_and_animations(tmp_path):
 
         _flush_deferred_deletes(app)
         # styleSheetManager should not leak dead widgets across 60 rebuilds.
-        live_count = len(styleSheetManager.widgets)
+        live_count = sum(id(widget) not in previous_widgets for widget in styleSheetManager.widgets)
         assert live_count < 120, f"Unexpected styleSheetManager growth: {live_count}"
     finally:
         setTheme(Theme.DARK)

@@ -5,7 +5,6 @@ from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QBrush
 from PyQt6.QtWidgets import (
-    QFileDialog,
     QListWidgetItem,
     QMessageBox,
 )

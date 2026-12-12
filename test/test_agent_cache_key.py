@@ -1,6 +1,8 @@
 """Each agent conversation sends its own prompt_cache_key, so the API keeps a conversation on the
 machines that hold its cached prefix; an API that refuses the field gets requests without it."""
 import asyncio
+
+import pytest
 from types import SimpleNamespace
 
 import httpx
@@ -69,7 +71,8 @@ def test_an_api_that_refuses_both_fields_still_answers(monkeypatch):
     assert [(_key(k), k.get("reasoning_effort")) for k in sent][-1] == (None, None)
 
 
-def test_each_agent_conversation_has_its_own_key(tmp_path):
+@pytest.mark.parametrize("share", [False, True])
+def test_review_routing_does_not_mix_agent_roles(tmp_path, share):
     from test_agent_inpaint import FakeBackend
 
     folder = tmp_path / "chapter"
@@ -83,11 +86,11 @@ def test_each_agent_conversation_has_its_own_key(tmp_path):
     client = ScriptedClient(_finish_page() + _finish_page())
     asyncio.run(run_agent_workflow(FakeTranslator(tmp_path), [(p, Cfg) for p in paths], {}, client=client,
                                    log=lambda m: None, inpaint_backend=FakeBackend(),
-                                   agent_settings={"proofread": True}))
+                                   agent_settings={"proofread": True, "share_review_cache_key": share}))
     keys = {}
     for tool, key in client.cache_keys:
         keys.setdefault(tool, set()).add(key)
     assert keys["report_unboxed_text"] == {"recall"} and keys["view_page"] == {"proofread"}
-    assert keys["view_region"] == {"inpaint-001", "inpaint-002"}  # one inpaint review conversation per page
+    assert keys["view_region"] == ({"inpaint"} if share else {"inpaint-001", "inpaint-002"})
     helpers = ("report_unboxed_text", "view_region", "view_page")
     assert {k for t, k in client.cache_keys if t not in helpers} == {"translator"}

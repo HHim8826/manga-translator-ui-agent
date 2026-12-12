@@ -227,6 +227,7 @@ async def _proofread(proofreader: Proofreader, pages: List[str], events: EventLo
     stems = [page_stem(p) for p in pages]
     try:
         result = await proofreader.run(pages)
+        result["pages"] = proofreader.outcomes
     except (AgentStopped, asyncio.CancelledError):
         raise
     except Exception as exc:
@@ -235,8 +236,8 @@ async def _proofread(proofreader: Proofreader, pages: List[str], events: EventLo
         events.emit("error", agent="proofread", error=f"proofreading failed: {type(exc).__name__}: {str(exc)[:300]}",
                     redo=True, **resets)
         _note(redo_steps.failed, proofreader.store, redo_steps.PROOFREAD, stems, str(exc), resets.get("resets_at", ""))
-        log(f"[Agent] Proofread failed; it can be done again by hand: start the AI Agent on the chapter and "
-            f"choose to redo the steps that were not done"
+        log("[Agent] Proofread failed; it can be done again by hand: start the AI Agent on the chapter and "
+            "choose to redo the steps that were not done"
             + (f" (the API usage limit resets about {resets['resets']})" if resets else ""))
         return {"status": "error", "error": str(exc), **resets}
     if result.get("status") == "incomplete":  # its revisions stay; the rest can be done by hand
@@ -245,7 +246,12 @@ async def _proofread(proofreader: Proofreader, pages: List[str], events: EventLo
         log("[Agent] Proofread stopped at its step limit before it finished; its revisions stay, and the rest "
             "can be done by hand: start the AI Agent on the chapter and choose to redo the steps that were not done")
     else:
-        _note(redo_steps.done, proofreader.store, redo_steps.PROOFREAD, stems)
+        outcomes = result.get("pages", {})
+        complete = [stem for stem in stems if outcomes.get(stem) in ("done", "empty")]
+        _note(redo_steps.done, proofreader.store, redo_steps.PROOFREAD, complete)
+        for stem in set(stems) - set(complete):
+            _note(redo_steps.failed, proofreader.store, redo_steps.PROOFREAD, [stem],
+                  outcomes.get(stem, "unverified"))
     totals = proofreader.totals
     log(f"[Agent] Proofread: {result.get('revised', 0)} revised, {result.get('flagged', 0)} flagged, "
         f"{totals['requests']} requests, {totals['prompt_tokens']} prompt tokens ({totals['cached_tokens']} cached)")
@@ -263,8 +269,12 @@ def _note(change, store, *args) -> None:
 def _note_review(store: AgentStore, review: List[dict]) -> None:
     """The pages whose inpaint review failed are written down for a redo, the reviewed ones taken off."""
     for item in review:
-        if item.get("status") == "reviewed" or item.get("nothing_to_do"):  # no mask: nothing to redo
+        if item.get("status") == "reviewed" and not item.get("finished", True):
+            _note(redo_steps.failed, store, redo_steps.INPAINT_REVIEW, [item["page"]], "review step limit")
+        elif item.get("status") == "reviewed" or item.get("nothing_to_do"):  # no mask: nothing to redo
             _note(redo_steps.done, store, redo_steps.INPAINT_REVIEW, [item["page"]])
+        elif item.get("reason") == "no inpainter":
+            _note(redo_steps.failed, store, redo_steps.INPAINT_REVIEW, [item["page"]], "no inpainter")
         elif item.get("status") == "error":
             _note(redo_steps.failed, store, redo_steps.INPAINT_REVIEW, [item["page"]], str(item.get("error") or ""),
                   str(item.get("resets_at") or ""))
@@ -300,7 +310,7 @@ def _work_styles(path: str, service, log) -> Dict[str, dict]:
     for name in styles.keys() - usable.keys():
         log(f"[Agent] Font style {name}: {styles[name]['font']} is not installed, left out")
     if usable:
-        log(f"[Agent] Font styles of the work: " + ", ".join(f"{n} → {e['font']}" for n, e in usable.items()))
+        log("[Agent] Font styles of the work: " + ", ".join(f"{n} → {e['font']}" for n, e in usable.items()))
     return usable
 
 
@@ -409,8 +419,45 @@ def _save_memory(folder: str, memory, work_dir: str, events: EventLog, log) -> N
         f"{changes['characters_added']} new character(s)")
 
 
+async def _final_layout(pages, changes, backend, store, events, target_lang):
+    """Measure changed pages once after proofreading and font replacement."""
+    if not changes or not hasattr(backend, "load_page"):
+        return
+    from . import checks
+    from .render_check import RenderCheck
+    from .revise import load_page
+    from ..utils.path_manager import find_json_path
+
+    checker = RenderCheck(backend)
+    for path in pages:
+        stem = page_stem(path)
+        changed = changes.get(stem)
+        if not changed or json_guard.taken(find_json_path(path)):
+            continue
+        try:
+            doc = load_page(path, store, lock=False)
+            issues = [issue for issue in await checker.issues(doc) if issue.region in changed]
+            events.emit("render_check", page=stem, ok=True, final=True,
+                        issues=[issue.to_dict() for issue in issues])
+            if not issues or json_guard.taken(doc.json_path):
+                continue
+            side = store.load_sidecar(stem) or {}
+            flags = side.setdefault("review_flags", [])
+            for issue in issues:
+                reason = checks.human_text(checks.human_language(target_lang), issue.code, **issue.detail)
+                flag = dict(region=issue.region, type="layout", reason=reason, agent="fonts")
+                if flag not in flags:
+                    flags.append(flag)
+                    events.emit("flag", page=stem, region=issue.region, agent="fonts", flag="layout", reason=reason)
+            store.save_sidecar(stem, side)
+        except (AgentStopped, asyncio.CancelledError):
+            raise
+        except Exception as exc:
+            events.emit("render_check", page=stem, final=True, ok=False, error=str(exc)[:200])
+
+
 async def _check_fonts(service, pages: List[str], store: AgentStore, events: EventLog, settings: AgentSettings,
-                       log) -> None:
+                       log, changes=None) -> None:
     """The font check of each finished page; a failure leaves that page's fonts as they are."""
     changed = borrowed = unfixed = 0
     for path in pages:
@@ -423,6 +470,8 @@ async def _check_fonts(service, pages: List[str], store: AgentStore, events: Eve
             events.emit("error", page=page_stem(path), agent="fonts",
                         error=f"font check failed: {type(exc).__name__}: {str(exc)[:300]}")
             continue
+        if changes is not None and result.get("changes"):
+            changes.setdefault(page_stem(path), set()).update(c.get("region") for c in result["changes"])
         changed += result.get("changed", 0)
         borrowed += result.get("borrowed", 0)
         unfixed += result.get("unfixed", 0)
@@ -489,6 +538,10 @@ async def _font_service(translator, config, settings: AgentSettings, target_lang
     return service
 
 
+def _pending_snapshot(store):
+    return {step: sorted(entries) for step, entries in redo_steps.read(store).items()}
+
+
 class _RenderEvents:
     """``render_start``/``render_done`` in each chapter's run log, so the Agents page can show
     every page's result as soon as it is saved (and a replayed log finds it too)."""
@@ -496,6 +549,7 @@ class _RenderEvents:
     def __init__(self, chapters: Dict[str, Tuple[str, str]]):
         self.chapters = chapters  # work dir -> (run log path, run id)
         self.logs: Dict[str, EventLog] = {}
+        self.stores = {}
         self.pending: Dict[str, str] = {}
         """Pages being typeset that have no ``render_done`` yet (key -> image path)."""
 
@@ -508,6 +562,7 @@ class _RenderEvents:
         if work_dir not in self.logs:
             path, run_id = self.chapters[work_dir]
             self.logs[work_dir] = EventLog(path, run_id)
+            self.stores[work_dir] = AgentStore(work_dir)
         return self.logs[work_dir]
 
     def start(self, paths: Sequence[str], left_out: Optional[Dict[str, str]] = None) -> None:
@@ -521,7 +576,8 @@ class _RenderEvents:
             if log is not None:
                 skipped = {page_stem(p): left_out[p]
                            for p in pages if _key(p) not in rendered and p in left_out}
-                log.emit("render_start", agent="render", pages=sum(1 for p in pages if _key(p) in rendered),
+                log.emit("render_start", agent="render", pending=_pending_snapshot(self.stores[work_dir]),
+                         pages=sum(1 for p in pages if _key(p) in rendered),
                          **({"skipped": skipped} if skipped else {}))
 
     def saved(self, ctx) -> None:  # the translator's on_result_saved hook
@@ -535,12 +591,16 @@ class _RenderEvents:
         # in the editor during the run (USERS_SAVE), and the next run, or the redo of an inpaint review,
         # left them all as the user's (audit 2026-12-02). A file the user did save stays theirs (note
         # leaves it).
-        json_guard.note(find_json_path(image))
+        if json_guard.taken(find_json_path(image)):
+            self._end(image, "skipped", reason="edited")
+            return
         error = getattr(ctx, "translation_error", None)
         if error:  # the pipeline could not typeset the page (out of memory, say) and saved it untranslated
             self._end(image, "failed", error=str(error), output=getattr(ctx, "output_path", None))
             return
         self.pending.pop(_key(image), None)
+        from .resume import _store
+        _note(redo_steps.done, _store(image), redo_steps.RENDER, [page_stem(image)])
         log = self._log(image)
         if log is not None:
             log.emit("render_done", page=page_stem(image), agent="render",
@@ -548,6 +608,10 @@ class _RenderEvents:
                      result="saved")
 
     def _end(self, image: str, result: str, **fields) -> None:
+        from .resume import _store
+        if result in ("stopped", "failed"):
+            _note(redo_steps.failed, _store(image), redo_steps.RENDER, [page_stem(image)],
+                  str(fields.get("error") or result))
         self.pending.pop(_key(image), None)
         log = self._log(image)
         if log is not None:
@@ -578,7 +642,7 @@ class _RenderEvents:
             log.emit("stopped", agent="workflow", stage="render")
 
     def close(self) -> None:
-        for log in self.logs.values():
+        for work_dir, log in self.logs.items():
             log.close()
         self.logs.clear()
 
@@ -779,7 +843,8 @@ async def _redo_chapter(pages: List[str], store: AgentStore, events: EventLog, c
                         target_lang: str, work_prompt, font_service, line_breaks: bool,
                         should_stop: Callable[[], bool], backend, guard: Optional[RunGuard], log,
                         run_info: Dict[str, Any], work_memory: str = "",
-                        prompt_name: str = "", prompt_path: str = "") -> Tuple[List[dict], set]:
+                        prompt_name: str = "", prompt_path: str = "",
+                        render_only: bool = False) -> Tuple[List[dict], set]:
     """The steps an earlier run could not do on a chapter's pages (``redo.py``): the inpaint review of
     each page, then the proofreading, then the font check of the proofread pages. No translation:
     the pages keep their text, and the proofreader leaves the boxes the user changed in the editor.
@@ -793,12 +858,19 @@ async def _redo_chapter(pages: List[str], store: AgentStore, events: EventLog, c
     from .revise import load_page
 
     pending = redo_steps.read(store)
+    if render_only:
+        pending = {redo_steps.RENDER: pending.get(redo_steps.RENDER, {})}
     stems = {p: page_stem(p) for p in pages}
-    states = {_key(s.path): s for s in previous_states(pages)}
+    states = {_key(s.path): s for s in previous_states(pages, verify=True)}
     synopsis_text, written = "", {}
     if settings.proofread and any(stems[p] in pending.get(redo_steps.PROOFREAD, {}) for p in pages):
         synopsis_text, written = await _synopses(client, settings, target_lang, work_memory, store.work_dir,
                                                  prompt_name, log, should_stop, prompt_path)
+    run_info = {**run_info, "conversation_pages": settings.conversation_pages,
+                "share_review_cache_key": settings.share_review_cache_key,
+                "whole_chapter_conversation": settings.whole_chapter_conversation,
+                "context_page_images": settings.context_page_images,
+                "review_sheet_max_side": settings.review_sheet_max_side}
     if written:
         run_info = {**run_info, "synopses": written}
     events.emit("run_start", pages=[os.path.basename(p) for p in pages], stems=[stems[p] for p in pages],
@@ -806,7 +878,10 @@ async def _redo_chapter(pages: List[str], store: AgentStore, events: EventLog, c
                 target_lang=target_lang, redo=redo_steps.summary(
                     {step: {k: v for k, v in pending.get(step, {}).items() if k in stems.values()}
                      for step in redo_steps.STEPS}), **run_info)
-    worked: Dict[str, bool] = {}
+    worked: Dict[str, bool] = {
+        _key(p): True for p in pages if stems[p] in pending.get(redo_steps.RENDER, {})
+        and not getattr(states.get(_key(p)), "edited", True)
+    }
     """Page -> a step was done on it (rendered again); False: its steps failed again."""
     yours = set()
     """Pages whose inpaint review is not done again: the user changed them."""
@@ -845,22 +920,36 @@ async def _redo_chapter(pages: List[str], store: AgentStore, events: EventLog, c
             if settings.revise_lock_user_edits:
                 for path in to_proofread:
                     try:
-                        doc = load_page(path, store)
-                    except Exception:
-                        logger.warning("agent: cannot tell which boxes of %s the user changed", path, exc_info=True)
+                        try:
+                            doc = load_page(path, store)
+                        except OSError:
+                            await asyncio.sleep(0.1)
+                            doc = load_page(path, store)
+                    except Exception as exc:
+                        worked[_key(path)] = False
+                        error = f"Cannot verify edited regions on {stems[path]}: {exc}"
+                        events.emit("error", page=stems[path], agent="proofread", error=error, redo=True)
+                        _note(redo_steps.failed, store, redo_steps.PROOFREAD, [stems[path]], error)
+                        log(f"[Agent] {error}")
                         continue
                     locked[stems[path]] = {rid for rid, r in doc.regions.items() if r.locked and not r.was_skipped}
+                to_proofread = [p for p in to_proofread if stems[p] in locked]
             proofreader = Proofreader(settings, client, store, events, target_lang, store.memory(), work_prompt,
                                       should_stop, line_breaks=line_breaks, locked=locked,
                                       synopses=synopsis_text,
                                       earlier=_earlier(work_memory, store, prompt_name, prompt_path))
             result = await _proofread(proofreader, to_proofread, events, log)
             requests += proofreader.totals["requests"]
-            ok = result.get("status") != "error"
+            completed = []
             for path in to_proofread:
-                worked[_key(path)] = worked.get(_key(path), False) or ok
-            if ok and font_service is not None:  # the proofreading may change the text
-                await _check_fonts(font_service, to_proofread, store, events, settings, log)
+                ok = result.get("pages", {}).get(stems[path]) in ("done", "empty")
+                worked[_key(path)] = ok
+                if ok:
+                    completed.append(path)
+            if completed and font_service is not None:
+                await _check_fonts(font_service, completed, store, events, settings, log, proofreader.changed)
+            await _final_layout(completed, proofreader.changed, getattr(font_service, "backend", None),
+                                store, events, target_lang)
     except (AgentStopped, asyncio.CancelledError):
         ended = "stopped"
         raise
@@ -902,11 +991,14 @@ async def run_agent_workflow(
     fonts=None,
     revise: bool = False,
     redo: bool = False,
+    render_only: bool = False,
 ) -> list:
     """``revise`` checks again pages an earlier run finished (``revise.py``): no preprocess, the
     user's changes stay, only what changed is inpainted again. ``redo`` does only the steps an
     earlier run could not do on the pages (``redo.py``), then renders them again."""
     settings = agent_settings if isinstance(agent_settings, AgentSettings) else AgentSettings(**(agent_settings or {}))
+    if render_only:
+        redo = True
     if redo:
         revise = False
     if revise or redo:
@@ -940,7 +1032,12 @@ async def run_agent_workflow(
     saved = {name: getattr(translator, name, False) for name in MODE_FLAGS}
     target_lang = getattr(getattr(config, "translator", None), "target_lang", "") or "CHT"
     font_task: Optional[asyncio.Future] = None
-    own_client = client is None
+    if redo and not render_only:
+        from .resume import previous_states
+        states = previous_states(paths)
+        render_only = any(redo_steps.RENDER in p.pending for p in states) and all(
+            set(p.pending) <= {redo_steps.RENDER} for p in states)
+    own_client = client is None and not render_only
     """The workflow builds the API client, so it closes it at the end."""
     guard: Optional[RunGuard] = None
     """Copies of the pages from before the run: the pages it does not finish get them back."""
@@ -967,7 +1064,11 @@ async def run_agent_workflow(
         if preprocess:
             # the preprocess writes every page's JSON again: copies first, and the pages the run does
             # not finish get theirs back (resume.RunGuard)
-            guard = RunGuard.begin(paths)
+            from ..utils.path_manager import find_json_path as _find_json, get_json_path
+            with json_guard.write_lock:
+                guard = RunGuard.begin(paths)
+                for path in paths:
+                    json_guard.note(guard.entries[_key(path)]["json"])
             if guard.users_copies:
                 log(f"[Agent] {len(guard.users_copies)} JSON file(s) with your own changes or translations, "
                     f"copied before the preprocess replaces them: "
@@ -981,20 +1082,32 @@ async def run_agent_workflow(
             if upscaled:
                 log(f"[Agent] Upscaling (x{upscaled[0][1]}) is off for the AI Agent: it works on the pages as "
                     "they are")
+            previous_guard = getattr(translator, "json_save_guard", None)
+            def allow_preprocess(image):
+                path = _find_json(image) or get_json_path(image, create_dir=False)
+                return not json_guard.taken(path) and (previous_guard is None or previous_guard(image))
+
+            translator.json_save_guard = allow_preprocess
             try:
                 # every page's JSON and TXT are written again (copies first): with overwrite off an older
                 # TXT made the page skipped, and taken as failed
                 preprocessed = await translator.translate_batch(images_with_configs,
                                                                 save_info=_overwriting(save_info))
             finally:
+                translator.json_save_guard = previous_guard
                 for upscale, ratio in upscaled:
                     upscale.upscale_ratio = ratio
             batch_progress.stage = None
             preprocess_failed = guard.preprocess_failures(preprocessed)
-            from ..utils.path_manager import find_json_path as _find_json
-
-            for path in paths:  # from here on, a save in the editor makes the page the user's
-                json_guard.note(_find_json(path))
+            # Older preprocessing adapters write blank templates directly. Never adopt
+            # a populated translation as an unacknowledged template.
+            from .resume import has_translation
+            for path in paths:
+                output = _find_json(path)
+                if output and not hasattr(translator, "_save_text_to_file") and not has_translation(output):
+                    json_guard.note(output)
+                else:
+                    json_guard.taken(output)
             if preprocess_failed:
                 log("[Agent] Preprocess failed, the agent leaves these pages as they were: " + "; ".join(
                     f"{os.path.basename(p)} ({why})" for p, why in preprocess_failed.items()))
@@ -1003,22 +1116,20 @@ async def run_agent_workflow(
             # the check does not finish get theirs back. The AI Agent page shows this stage (with
             # its stop button) until the first chapter starts.
             broadcast("workflow_stage", stage="revise", pages=len(paths))
-            guard = RunGuard.begin(paths, revise=True)
-            from ..utils.path_manager import find_json_path as _find_json
-
-            for path in paths:  # from here on, a save in the editor makes the page the user's
-                json_guard.note(_find_json(path))
+            with json_guard.write_lock:
+                guard = RunGuard.begin(paths, revise=True)
+                for path in paths:
+                    json_guard.note(guard.entries[_key(path)]["json"])
             log(f"[Agent] Check again: {len(paths)} page(s) keep their translations and your changes; copies of "
                 f"them are in agent/backups. Your edited boxes are "
                 f"{'locked' if settings.revise_lock_user_edits else 'not locked'}.")
         elif redo:
             # like a check: the pages change in place, copies first
             broadcast("workflow_stage", stage="redo", pages=len(paths))
-            guard = RunGuard.begin(paths, revise=True)
-            from ..utils.path_manager import find_json_path as _find_json
-
-            for path in paths:
-                json_guard.note(_find_json(path))
+            with json_guard.write_lock:
+                guard = RunGuard.begin(paths, revise=True)
+                for path in paths:
+                    json_guard.note(guard.entries[_key(path)]["json"])
             log(f"[Agent] Redo: the steps an earlier run could not do on {len(paths)} page(s); the pages keep "
                 f"their translations and your changes (copies in agent/backups)")
         if should_stop():
@@ -1049,7 +1160,7 @@ async def run_agent_workflow(
         batch_id = f"b{uuid.uuid4().hex[:12]}"  # the chapters of this run, for the AI Agent page
         for work_dir, pages in group_by_chapter(paths):
             store = AgentStore(work_dir, settings.memory_dir)
-            seeded = _seed_memory(work_memory, prompt_name, store, log, prompt_file) if work_memory else None
+            seeded = _seed_memory(work_memory, prompt_name, store, log, prompt_file) if work_memory and not render_only else None
             run_id = new_run_id()
             taken = {run for _, run in chapter_logs.values()}
             base, number = run_id, 1
@@ -1058,6 +1169,8 @@ async def run_agent_workflow(
                 run_id = f"{base}~{number}"
             events = EventLog(store.run_log_path(run_id), run_id)
             chapter_logs[work_dir] = (events.path, run_id)
+            if getattr(client, "ledger", None) is not None:
+                client.ledger.attach(events)
             if preprocess:  # translated again: what was left to do on these pages goes with their old text
                 _note(redo_steps.forget, store, [page_stem(p) for p in pages])
             log(f"[Agent] {os.path.basename(os.path.dirname(work_dir))}: event log {events.path}")
@@ -1070,7 +1183,8 @@ async def run_agent_workflow(
                             pages, store, events, client, settings, target_lang, work_prompt, font_service,
                             bool(breaks), should_stop, inpaint_backend or PipelineInpaintBackend(translator, config),
                             guard, log, {"chapter": os.path.basename(os.path.dirname(work_dir)), "batch": batch_id},
-                            work_memory=work_memory, prompt_name=prompt_name, prompt_path=prompt_file)
+                            work_memory=work_memory, prompt_name=prompt_name, prompt_path=prompt_file,
+                            render_only=render_only)
                     except AgentStopped:  # the stop button, as in a run (review 2026-11-28 B9)
                         raise asyncio.CancelledError("Agent workflow stopped by user")
                     reviewed |= redone
@@ -1084,11 +1198,13 @@ async def run_agent_workflow(
                                                    save_image=getattr(backend, "save", None))
                     queue: asyncio.Queue = asyncio.Queue()
                     review_task: Optional[asyncio.Future] = None
-                    if reviewer is not None and settings.review_while_translating:
-                        log("[Agent] 3/4 Inpaint review: each page as soon as the agent finishes it")
-                        review_task = asyncio.ensure_future(_review_queue(reviewer, queue))
-
                     def page_done(outcome: dict) -> None:
+                        if outcome.get("status") in RENDERED:
+                            for step, active in ((redo_steps.PROOFREAD, settings.proofread),
+                                                 (redo_steps.INPAINT_REVIEW, reviewer is not None),
+                                                 (redo_steps.RENDER, render)):
+                                if active:
+                                    redo_steps.failed(store, step, [outcome["page"]], "pending")
                         if preprocess and outcome.get("status") in ("done", "incomplete"):
                             # Same as "Translate JSON Only": the original TXT this run's preprocess
                             # exported would otherwise be imported over the agent's JSON later. Now,
@@ -1122,6 +1238,11 @@ async def run_agent_workflow(
                                          fonts=font_service if settings.choose_fonts else None, line_breaks=breaks,
                                          font_styles=_work_styles(styles_path, font_service, log) if styles_path else None,
                                          run_info={"chapter": os.path.basename(os.path.dirname(work_dir)), "batch": batch_id,
+                                                   "conversation_pages": settings.conversation_pages,
+                                                   "share_review_cache_key": settings.share_review_cache_key,
+                                                   "whole_chapter_conversation": settings.whole_chapter_conversation,
+                                                   "context_page_images": settings.context_page_images,
+                                                   "review_sheet_max_side": settings.review_sheet_max_side,
                                                    **({"work_memory": seeded} if seeded else {}),
                                                    **({"synopses": written} if written else {})},
                                          preprocess_failed=preprocess_failed, revise=revise, revise_fonts=font_service,
@@ -1129,6 +1250,10 @@ async def run_agent_workflow(
                                          render_backend=render_backend, work_memory=work_memory,
                                          prompt_name=prompt_name, synopses=synopsis_text,
                                          prompt_path=prompt_file)
+                    if reviewer is not None and settings.review_while_translating:
+                        log("[Agent] 3/4 Inpaint review: each page as soon as the agent finishes it")
+                        review_task = asyncio.ensure_future(_review_queue(reviewer, queue))
+
                     review: List[dict] = []
                     proof_task: Optional[asyncio.Future] = None
                     try:
@@ -1147,14 +1272,17 @@ async def run_agent_workflow(
                             if review_task is not None:
                                 queue.put_nowait(None)
                                 review = await review_task
+                                _note_review(store, review)
                             elif reviewer is not None and finished:
                                 log(f"[Agent] 3/4 Inpaint review: {len(finished)} page(s)")
                                 review = await reviewer.run(finished)
+                                _note_review(store, review)
                             if proof_task is not None:
                                 await proof_task
+                            changes = proofreader.changed if proof_task is not None else {}
                             if font_service is not None and finished:
-                                # after the proofreading: it may change the text
-                                await _check_fonts(font_service, finished, store, events, settings, log)
+                                await _check_fonts(font_service, finished, store, events, settings, log, changes)
+                            await _final_layout(finished, changes, render_backend, store, events, target_lang)
                             if styles_path and finished:
                                 _save_work_styles(styles_path, runner.memory, work_dir, events, log)
                             if settings.update_work_glossary and work_prompt is not None and work_prompt.path \
@@ -1180,7 +1308,6 @@ async def run_agent_workflow(
                     except AgentStopped:
                         raise asyncio.CancelledError("Agent workflow stopped by user")
                     if reviewer is not None:
-                        _note_review(store, review)
                         for item in review:
                             if item.get("status") == "reviewed":
                                 reviewed.add(_key(item["image"]))
@@ -1194,9 +1321,13 @@ async def run_agent_workflow(
                             f"({totals['cached_tokens']} cached), {totals['completion_tokens']} completion, "
                             f"{totals['requests']} requests")
             except asyncio.CancelledError:  # the stop button: pages still working or in review are stopped
-                events.emit("stopped", agent="workflow", stage="agent")
+                events.emit("stopped", agent="workflow", stage="agent", pending=_pending_snapshot(store))
                 raise
             finally:
+                if not render:
+                    events.emit("pending_steps", agent="workflow", steps=_pending_snapshot(store))
+                if getattr(client, "ledger", None) is not None:
+                    client.ledger.log = None
                 events.close()
             for outcome in chapter:
                 log(f"[Agent] {outcome['page']}: {outcome.get('status')}, flags {outcome.get('flags', 0)}")
@@ -1263,6 +1394,10 @@ async def run_agent_workflow(
         except asyncio.CancelledError:
             render_events.stopped()
             raise
+        except Exception as exc:
+            for image in list(render_events.pending.values()):
+                render_events._end(image, "failed", error=f"{type(exc).__name__}: {exc}")
+            raise
         finally:
             translator.on_result_saved = saved_hook
             translator.json_save_guard = guard_hook
@@ -1281,6 +1416,21 @@ async def run_agent_workflow(
             broadcast("workflow_stage", stage="failed", error=f"{type(exc).__name__}: {str(exc)[:300]}")
         raise
     finally:
+        # An API probe can fail before there is a chapter or a run_start event.
+        # Preserve these attempts outside the chapter history used for reruns.
+        ledger = getattr(client, "ledger", None)
+        if ledger is not None and ledger.early:
+            try:
+                from .resume import _store
+                probe = _store(paths[0])
+                trace = EventLog(os.path.join(probe.agent_dir, "probes", uuid.uuid4().hex + ".jsonl"), "preflight")
+                try:
+                    ledger.attach(trace)
+                finally:
+                    trace.close()
+                    ledger.log = None
+            except OSError:
+                logger.warning("Failed to save preflight usage", exc_info=True)
         users = json_guard.users_files()
         if users:
             log(f"[Agent] {len(users)} page(s) saved in the editor during the run were left as you saved them: "
@@ -1308,6 +1458,7 @@ async def run_agent_workflow(
             hooks.remove(batch_progress)
         if font_task is not None and not font_task.done():  # stopped during the preprocess
             font_task.cancel()
+            await asyncio.gather(font_task, return_exceptions=True)
         for name, value in saved.items():
             setattr(translator, name, value)
         if own_client and hasattr(client, "aclose"):

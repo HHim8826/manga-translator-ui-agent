@@ -274,7 +274,11 @@ def _last_prompt(chapter_work_dir: str) -> Optional[Tuple[str, str]]:
     for log_name in reversed(logs):
         try:
             with open(os.path.join(runs, log_name), "r", encoding="utf-8") as fh:
-                first = json.loads(fh.readline() or "{}")
+                first = {}
+                for line in fh:
+                    first = json.loads(line)
+                    if not isinstance(first, dict) or first.get("type") != "api_attempt":
+                        break
         except (OSError, ValueError):
             continue
         if not isinstance(first, dict) or first.get("type") != "run_start":
@@ -391,10 +395,15 @@ def _plain(text: Any) -> str:
     return str(text or "").replace("[BR]", "").replace("<br>", "").strip()
 
 
-_PARSED: Dict[str, Tuple[Tuple[int, int], List[Tuple[str, str]]]] = {}
-"""Page JSON path -> ((mtime_ns, size), its (source, translation) lines)."""
+_PARSED: Dict[str, Tuple[tuple, List[Tuple[str, str]]]] = {}
+"""Page JSON path -> ((mtime_ns, size, file id, digest), its (source, translation) lines)."""
 _PARSED_LOCK = threading.Lock()
 _PARSED_MAX = 8000
+
+
+def invalidate_page(path: str) -> None:
+    with _PARSED_LOCK:
+        _PARSED.pop(os.path.normcase(os.path.abspath(path)), None)
 
 
 def _page_lines(path: str) -> Optional[List[Tuple[str, str]]]:
@@ -402,18 +411,23 @@ def _page_lines(path: str) -> Optional[List[Tuple[str, str]]]:
     changed: a page's JSON holds its masks (about 250 KB), and each chapter's start parsed every earlier
     chapter's pages twice (the synopses, then the search), seconds on the event loop (audit
     2026-12-02). None when it cannot be read (another chapter's broken file is left as it is)."""
+    import hashlib
+    import io
+
+    path = os.path.normcase(os.path.abspath(path))
     try:
-        stat = os.stat(path)
+        with open(path, "rb") as stream:
+            stat = os.fstat(stream.fileno())
+            raw = stream.read()
     except OSError:
         return None
-    signature = (stat.st_mtime_ns, stat.st_size)
+    signature = (stat.st_mtime_ns, stat.st_size, stat.st_ino, hashlib.blake2b(raw, digest_size=16).digest())
     with _PARSED_LOCK:
         cached = _PARSED.get(path)
     if cached is not None and cached[0] == signature:
         return cached[1]
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
+        data = json.load(io.BytesIO(raw))
     except (OSError, ValueError):
         return None
     lines: List[Tuple[str, str]] = []
@@ -427,7 +441,7 @@ def _page_lines(path: str) -> Optional[List[Tuple[str, str]]]:
                 lines.append((_plain(source), translation))
     with _PARSED_LOCK:
         if len(_PARSED) >= _PARSED_MAX:
-            _PARSED.clear()
+            _PARSED.pop(next(iter(_PARSED)))
         _PARSED[path] = (signature, lines)
     return lines
 

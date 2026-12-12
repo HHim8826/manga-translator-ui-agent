@@ -103,7 +103,6 @@ async def translate_files(input_paths, output_dir, config_service, verbose=False
     from manga_translator.utils import (
         get_logger,
         init_logging,
-        open_pil_image,
         set_log_level,
     )
     
@@ -201,7 +200,8 @@ async def translate_files(input_paths, output_dir, config_service, verbose=False
     # 如果命令行没有指定，保留配置文件中的 batch_concurrent 值（已在 cli_config 中）
 
     # --agent-revise / --agent-redo 明确要求 AI Agent 重新检查或补做：不论 cli.agent_workflow 怎么设，都走 Agent 流程
-    if getattr(args, 'agent_revise', False) or getattr(args, 'agent_redo', False):
+    if (getattr(args, 'agent_revise', False) or getattr(args, 'agent_redo', False)
+            or getattr(args, 'agent_render_only', False)):
         cli_config['agent_workflow'] = True
     
     config_dict['cli'] = cli_config
@@ -298,7 +298,6 @@ async def translate_files(input_paths, output_dir, config_service, verbose=False
     manga_config = Config(**config_for_translate)
     
     # 准备批量数据（像 UI 一样）
-    images_with_configs = []
     
     # 收集输入文件夹（用于保持目录结构）
     input_folders = set()
@@ -372,6 +371,7 @@ async def translate_files(input_paths, output_dir, config_service, verbose=False
                 log=print,
                 revise=bool(getattr(args, 'agent_revise', False)),
                 redo=bool(getattr(args, 'agent_redo', False)),
+                render_only=bool(getattr(args, 'agent_render_only', False)),
             )
         else:
             contexts = await translator.translate_batch(
@@ -474,9 +474,12 @@ async def run_local_mode(args):
     verbose = getattr(args, 'verbose', False)
     overwrite = getattr(args, 'overwrite', False)
     
-    if use_subprocess and (getattr(args, 'agent_revise', False) or getattr(args, 'agent_redo', False)):
+    if use_subprocess and ((getattr(args, 'agent_revise', False) or getattr(args, 'agent_redo', False)
+            or getattr(args, 'agent_render_only', False))):
         # 子进程只跑一般翻译；在收集或写入任何文件前就拒绝，避免把已完成的话数重新翻译
         flag = '--agent-redo' if getattr(args, 'agent_redo', False) else '--agent-revise'
+        if getattr(args, 'agent_render_only', False):
+            flag = '--agent-render-only'
         print(f"❌ {flag} 不支持 --subprocess：AI Agent 重新检查和补做只能在直接模式执行，请去掉 --subprocess")
         sys.exit(2)
     if use_subprocess and getattr(config_service.get_config().cli, 'agent_workflow', False):

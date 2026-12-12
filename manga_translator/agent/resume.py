@@ -342,7 +342,7 @@ def _read_journal(store: AgentStore) -> Optional[dict]:
     return journal
 
 
-def previous_states(paths: Sequence[str]) -> List[PageState]:
+def previous_states(paths: Sequence[str], *, verify: bool = False) -> List[PageState]:
     """Every page's state from the earlier runs of its chapter. Nothing is written: a page of a run
     that was killed is told as it will be once its journal is restored (from the copies), and the
     pages of a chapter another run is working on are ``busy``."""
@@ -386,14 +386,16 @@ def previous_states(paths: Sequence[str]) -> List[PageState]:
         status = str((side or {}).get("status") or "") if isinstance(side, dict) else ""
         edited = translated = False
         exists = bool(read_json) and os.path.exists(read_json)
+        if status and not exists:
+            status = "missing_json"
         if status and exists:
             if saved:
-                edited = _changed_since(read_json, saved, known)
+                edited = _changed_since(read_json, saved, None if verify else known)
             elif log_times[key] is not None:
                 edited = os.path.getmtime(read_json) > log_times[key] + EDIT_MARGIN
         elif exists:
             translated = has_translation(read_json)
-        steps = redo_steps.steps_of(pending_steps[key], stem) if status else ()
+        steps = redo_steps.steps_of(pending_steps[key], stem) if status and exists else ()
         inpaint_edited = False
         if redo_steps.INPAINT_REVIEW in steps:
             if key not in inpainted:
@@ -460,6 +462,24 @@ def _copy_to(folder: str, source: str, name: str, stamp: str) -> str:
         target = os.path.join(folder, f"{base}.{stamp}~{number}{ext}")
     shutil.copy2(source, target)
     return target
+
+
+def recovery_copy(image_path: str) -> str:
+    """Newest usable translation backup, shown to the user without overwriting files."""
+    from ..utils.path_manager import get_json_path
+    folder = os.path.join(_store(image_path).agent_dir, "backups")
+    prefix = os.path.splitext(os.path.basename(get_json_path(image_path, create_dir=False)))[0] + "."
+    try:
+        with os.scandir(folder) as items:
+            copies = sorted((entry.stat().st_mtime_ns, entry.path) for entry in items
+                            if entry.name.startswith(prefix) and entry.name.endswith(".json")
+                            and entry.is_file(follow_symlinks=False))
+        for _, path in reversed(copies):
+            if has_translation(path):
+                return path
+    except OSError:
+        logger.warning("Cannot read page backups", exc_info=True)
+    return ""
 
 
 def _remove(path: str) -> None:
@@ -610,7 +630,6 @@ class RunGuard:
     def begin(cls, paths: Sequence[str], revise: bool = False) -> "RunGuard":
         """Copies and the journal before the preprocess, or before a check (``revise``: no preprocess;
         the inpainted images are copied too, and every copy stays in ``backups``)."""
-        from ..utils.path_manager import find_inpainted_path, find_json_path, get_json_path
 
         guard = cls(paths)
         try:
@@ -655,7 +674,7 @@ class RunGuard:
         from ..utils.path_manager import find_inpainted_path, find_json_path, get_json_path
 
         guard = self
-        states = previous_states(paths)
+        states = previous_states(paths, verify=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         journals: Dict[str, dict] = {}
         pending: Dict[str, dict] = {}

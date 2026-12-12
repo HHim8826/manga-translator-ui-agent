@@ -64,7 +64,9 @@ def cli(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess_manager, "translate_with_subprocess", fake_subprocess)
     monkeypatch.setattr(local, "ROOT_DIR", tmp_path)  # its log file goes here, not into the program folder
 
-    loggers = [logging.root, logging.getLogger("manga_translator")]
+    from manga_translator.utils import log as logging_setup
+    monkeypatch.setattr(logging_setup, "_initialized", False)
+    loggers = [logging.root, logging_setup.root, logging.getLogger("manga_translator")]
     kept = [(lg, lg.handlers[:], lg.level) for lg in loggers]
     chapter = tmp_path / "第1話"
     chapter.mkdir()

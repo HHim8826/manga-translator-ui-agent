@@ -658,7 +658,10 @@ def set_font_style(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
 
 def set_text(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
     category = a.get("category") or "dialogue"
-    style = _style_choice(s, a.get("style"), category, a.get("reason", ""))
+    try:
+        style = _style_choice(s, a.get("style"), category, a.get("reason", ""))
+    except RegionError as exc:
+        raise RegionError(f"#{a['id']}: {exc}") from exc
     region = s.doc.set_text(a["id"], a.get("source_text", ""), a.get("translation", ""),
                             category, a.get("confidence"), a.get("ruby", ""), a.get("reason", ""))
     if s.doc.revise:  # text the earlier run skipped: find its strokes so the render erases them
@@ -783,7 +786,8 @@ def mark_page_done(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
         return ToolResult(text=(f"Not finished: {ids} have neither a translation nor a skip. "
                                 "Call set_text or skip_region for each, then mark_page_done again."),
                           ok=False, summary=f"missing {ids}")
-    agent_confidence = max(0.0, min(1.0, float(a.get("confidence", 0))))
+    from .page import _confidence
+    agent_confidence = _confidence(a.get("confidence")) or 0.0
     issues = checks.page_issues(s)
     lang = checks.human_language(s.target_lang)
     if issues and not s.review_shown:
@@ -928,7 +932,8 @@ TOOLS: List[Tool] = [
                "category": {"type": "string", "enum": list(CATEGORIES)},
                "confidence": {"type": "number", "description": "0-1: how sure you are of reading and translation"},
                "style": {"type": "string", "description": "Only for lettering that clearly differs from the "
-                         "normal dialogue: the name of its font style (set_font_style). Leave out for normal "
+                         "normal dialogue: the name of its font style (set_font_style). For dialogue, reason must "
+                         "explain the difference. Leave out for normal "
                          "dialogue and to keep the region's style; \"none\" goes back to the user's font."},
                "reason": REASON},
               ["id", "source_text", "translation", "category", "confidence"]), set_text, writes=True),
@@ -1020,6 +1025,10 @@ class ToolRegistry:
                                           ok=False, summary="missing " + ", ".join(missing))
         if self.session.doc is None and name not in ("glossary_search", "character_get", "story_summary_get"):
             return None, None, ToolResult(text="Error: no page is open.", ok=False, summary="no page")
+        for key in ("reason", "ruby", "source_text", "translation", "style", "category"):
+            if key in args and not isinstance(args[key], str):
+                return None, None, ToolResult(text=f"Error: {key} must be a string.", ok=False,
+                                              summary=f"invalid {key}")
         return tool, args, None
 
     @staticmethod
@@ -1035,7 +1044,16 @@ class ToolRegistry:
         tool, args, error = self.prepare(name, raw_args)
         if error is not None:
             return error
+        import copy
+        doc = self.session.doc
+        snapshot = None
+        if tool.writes and doc is not None:
+            # Page edits can touch notes, order and undo history together.
+            snapshot = copy.deepcopy(vars(doc))
         try:
             return tool.handler(self.session, args)
         except Exception as exc:
+            if snapshot is not None:
+                vars(doc).clear()
+                vars(doc).update(snapshot)
             return self.failure(name, exc)

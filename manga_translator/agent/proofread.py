@@ -21,8 +21,7 @@ from .events import EventLog
 from .notes import bracketed
 from .page import BREAK, NOTED, Centers, Region, needs_break, text_length, with_breaks
 from .settings import AgentSettings
-from .store import AgentMemory, AgentStore, normalize, write_json_atomic
-from .store import page_stem
+from .store import AgentMemory, AgentStore, normalize, page_stem, write_json_atomic
 
 logger = logging.getLogger("manga_translator.agent")
 
@@ -215,8 +214,7 @@ class ProofPage:
         entry["translation"] = shown
         entry["translation_raw"] = translation
         entry.pop("translation_rich", None)
-        write_json_atomic(self.json_path, raw)
-        json_guard.note(self.json_path)
+        json_guard.commit(self.json_path, raw, write_json_atomic)
         self.regions[rid].data.update(translation=shown, translation_raw=translation)
 
 
@@ -426,19 +424,26 @@ class Proofreader:
     async def run(self, image_paths: Sequence[str]) -> Dict[str, Any]:
         from .runner import _compact_args
 
+        self.outcomes = {}
+        self.changed = {}
         pages: Dict[str, ProofPage] = {}
         for path in image_paths:
             from ..utils.path_manager import find_json_path
 
-            if json_guard.taken(find_json_path(path)):  # saved in the editor during the run: the user's
+            stem = page_stem(path)
+            if json_guard.taken(find_json_path(path)):
+                self.outcomes[stem] = "edited"  # saved in the editor during the run: the user's
                 continue
             try:
                 page = ProofPage(path)
+                page.match_sidecar(self.store.load_sidecar(page.stem))
+                page.locked |= {rid for rid in self.locked.get(page.stem, ()) if rid in page.regions}
             except Exception as exc:
+                self.outcomes[stem] = "read_failed"
+                self.events.emit("error", agent="proofread", page=stem, error=f"cannot read page: {exc}", redo=True)
                 logger.warning(f"proofread: cannot open {path}: {exc}")
                 continue
-            page.match_sidecar(self.store.load_sidecar(page.stem))
-            page.locked |= {rid for rid in self.locked.get(page.stem, ()) if rid in page.regions}
+            self.outcomes[stem] = "incomplete" if page.listing() else "empty"
             pages[page.stem] = page
         regions = sum(len(p.listing()) for p in pages.values())
         if not regions:
@@ -451,19 +456,27 @@ class Proofreader:
         try:
             await self._converse(session, messages, _compact_args)
         finally:
+            for item in session.revisions:
+                self.changed.setdefault(item["page"], set()).add(item["id"])
             # each revision is already in the JSON: its old text, reason and the flags go to the
             # sidecar too, also when a request failed or the run was stopped
             try:
                 self._save(session, session.steps)
             except Exception:
                 logger.exception("saving the proofreading record failed")
+        if session.finished:
+            for stem, page in pages.items():
+                if json_guard.taken(page.json_path):
+                    self.outcomes[stem] = "edited"
+                elif self.outcomes[stem] == "incomplete":
+                    self.outcomes[stem] = "done"
         steps = session.steps
         by_page = {}
         for item in session.revisions:
             by_page[item["page"]] = by_page.get(item["page"], 0) + 1
         self.events.emit("proofread_done", agent="proofread", revised=len(session.revisions),
                          flagged=len(session.flags), pages=by_page, finished=session.finished, steps=steps,
-                         note=session.note, usage=dict(self.totals),
+                         note=session.note, usage=dict(self.totals), outcomes=dict(self.outcomes),
                          **({} if session.finished else {"redo": True}))  # the rest can be done by hand
         return {"status": "done" if session.finished else "incomplete", "revised": len(session.revisions),
                 "flagged": len(session.flags), "steps": steps}
@@ -475,11 +488,16 @@ class Proofreader:
             session.steps = steps
             if self.should_stop():
                 raise AgentStopped()
+            from .usage import fits
+            if not fits(messages, self.tools(), self.settings):
+                raise ValueError("proofread context limit before request")
             reply = await self.client.complete(messages, self.tools(), "required", effort=self.settings.reasoning_effort,
                                                cache_key="proofread")
             for key in ("prompt_tokens", "completion_tokens", "cached_tokens"):
                 self.totals[key] += getattr(reply, key)
             self.totals["requests"] += 1
+            if reply.prompt_tokens > self.settings.max_context_tokens:
+                raise ValueError("proofread context limit")
             assistant: Dict[str, Any] = {"role": "assistant", "content": reply.content or None}
             if reply.tool_calls:
                 assistant["tool_calls"] = [{"id": c.id, "type": "function",
@@ -499,6 +517,8 @@ class Proofreader:
                     args, error = {}, str(exc)
                 else:
                     error = ""
+                if session.finished:
+                    error = "Not run: finish_proofread already finished this review."
                 if call.name == "view_page" and not error:
                     views += 1
                     if views > PAGES_PER_ROUND:

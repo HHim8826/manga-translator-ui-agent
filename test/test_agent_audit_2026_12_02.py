@@ -4,7 +4,6 @@ import json
 import os
 import types
 
-import pytest
 
 from manga_translator import api_key_rotation as rotation
 from manga_translator.agent import json_guard, review
@@ -41,8 +40,8 @@ class RenderWritesJson(FakeTranslator):
                     data = json.load(fh)
                 for region in next(iter(data.values()))["regions"]:
                     region["font_size"] = region.get("font_size", 24)
-                with open(json_path, "w", encoding="utf-8") as fh:
-                    json.dump(data, fh, ensure_ascii=False, indent=4)
+                # The render now records ownership at the write, before on_result_saved.
+                json_guard.commit(json_path, data)
         return await super().translate_batch(images_with_configs, save_info)
 
 

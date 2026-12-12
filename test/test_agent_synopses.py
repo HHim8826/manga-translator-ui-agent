@@ -158,9 +158,9 @@ def test_each_earlier_chapter_gets_its_synopsis_once_and_again_when_it_changed(t
     assert {e["lang"] for e in Synopses(work_dir).load().values()} == {"ENG"}
     old = {k: {f: v for f, v in e.items() if f != "lang"} for k, e in Synopses(work_dir).load().items()}
     with open(os.path.join(work_dir, "synopses.json"), "w", encoding="utf-8") as fh:
-        json.dump(old, fh)  # from before the language was kept: taken as in it
+        json.dump(old, fh)  # Missing language cannot make a foreign-language fingerprint valid.
     _text, info = asyncio.run(update(client, AgentSettings(), "CHT", work_dir, str(this), "work.yaml"))
-    assert "written" not in info
+    assert info["written"] == ["第２７話", "第３３話", "第４０話"]
 
 
 def test_a_synopsis_that_cannot_be_saved_is_written_again_later(tmp_path, monkeypatch):

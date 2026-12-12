@@ -13,15 +13,18 @@ workflow forgets everything when the run ends (``reset``).
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import threading
 import time
-from typing import Any, Dict, Optional, Set, Tuple
+from typing import Any, Dict, Optional, Set
 
 from .store import write_json_atomic
 
-_lock = threading.Lock()
-_seen: Dict[str, Optional[Tuple[int, int]]] = {}
+# Shared by the editor and agent writers. Never hold it across an await.
+write_lock = threading.RLock()
+_lock = write_lock
+_seen: Dict[str, Optional[bytes]] = {}
 _users: Set[str] = set()
 
 REASONS = {
@@ -46,12 +49,39 @@ def _key(path: str) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 
-def _stat(path: str) -> Optional[Tuple[int, int]]:
+def _stat(path: str) -> Optional[bytes]:
     try:
-        stat = os.stat(path)
-    except OSError:
+        with open(path, "rb") as stream:
+            return hashlib.sha256(stream.read()).digest()
+    except FileNotFoundError:
         return None
-    return stat.st_mtime_ns, stat.st_size
+    except OSError:
+        # A busy or inaccessible file must never authorize a write.
+        _users.add(_key(path))
+        return None
+
+
+def editor_saved(path: str) -> None:
+    with write_lock:
+        if _key(path) in _seen:
+            _users.add(_key(path))
+
+
+def commit(path: str, data: Any, writer=write_json_atomic) -> None:
+    """Re-check ownership immediately before the atomic replacement."""
+    with write_lock:
+        if taken(path):
+            raise PermissionError("The editor saved this page")
+        writer(path, data)
+        if _key(path) in _seen:
+            note(path)
+
+
+def watch(path: Optional[str]) -> None:
+    if path:
+        with write_lock:
+            if _key(path) not in _seen:
+                note(path)
 
 
 def note(path: Optional[str]) -> None:
@@ -72,8 +102,10 @@ def taken(path: Optional[str]) -> bool:
     with _lock:
         if key in _users:
             return True
-        if key not in _seen or _stat(path) == _seen[key]:
+        if key not in _seen:
             return False
+        if _stat(path) == _seen[key]:
+            return key in _users  # a read error can look like a previously missing file
         _users.add(key)
         return True
 

@@ -1337,6 +1337,9 @@ class MainAppLogic(QObject):
                     "show_page_on_start": self._t("label_show_page_on_start"),
                     "whole_chapter_conversation": self._t("label_whole_chapter_conversation"),
                     "context_page_images": self._t("label_context_page_images"),
+                    "conversation_pages": self._t("label_conversation_pages"),
+                    "share_review_cache_key": self._t("label_share_review_cache_key"),
+                    "review_sheet_max_side": self._t("label_review_sheet_max_side"),
                     "memory_dir": self._t("label_memory_dir"),
                     "proofread": self._t("label_proofread"),
                     "fix_missing_glyphs": self._t("label_fix_missing_glyphs"),
@@ -1941,7 +1944,7 @@ class MainAppLogic(QObject):
 
         # AI Agent 流程：这一话已有 Agent 结果时先询问，避免重跑覆盖翻译和编辑器里的修改
         if (task_config.get("cli") or {}).get("agent_workflow", False):
-            from ui.main_page.pages.agent_rerun import REDO, ask_rerun
+            from ui.main_page.pages.agent_rerun import OUTPUT, REDO, ask_rerun
 
             lock = (task_config.get("agent") or {}).get("revise_lock_user_edits", True) is not False
             try:
@@ -1962,7 +1965,9 @@ class MainAppLogic(QObject):
                 self.state_manager.set_status_message("就绪")
                 return
             chosen_files, revise = chosen
-            if revise == REDO:  # only the steps an earlier run could not do (only for this run)
+            if revise == OUTPUT:
+                task_config = {**task_config, "agent_render_only": True}
+            elif revise == REDO:  # only the steps an earlier run could not do (only for this run)
                 self._ui_log(f"AI Agent: redoing the steps that were not done on {len(chosen_files)} page(s)")
                 task_config = {**task_config, "agent_redo": True}
             elif revise:  # check the finished pages again (only for this run, never saved to the config)
@@ -3210,6 +3215,7 @@ class TranslationWorker(QObject):
                         progress=agent_progress,
                         revise=bool(self.config_dict.get('agent_revise')),
                         redo=bool(self.config_dict.get('agent_redo')),
+                        render_only=bool(self.config_dict.get('agent_render_only')),
                     )
                 else:
                     contexts = await translator.translate_batch(

@@ -134,9 +134,32 @@ class Synopses:
 
         with locked(self.path, lock_file=self.path + ".lock"):
             known = self.load()
+            old = known.get(_where(folder))
+            if isinstance(old, dict) and old.get("manual") and old.get("fingerprint") == fingerprint:
+                return
             known[_where(folder)] = {"name": name, "synopsis": synopsis, "fingerprint": fingerprint,
                                      "lang": lang, "written": time.strftime("%Y-%m-%d %H:%M:%S")}
             write_json_atomic(self.path, known)
+
+    def correct(self, key: str, original: dict, text: Optional[str]) -> None:
+        """Edit exactly one reviewed entry or request its regeneration on the next run."""
+        from .work_glossary import locked
+        if not isinstance(original, dict) or not original.get("name"):
+            raise ValueError("Invalid synopsis")
+        with locked(self.path, lock_file=self.path + ".lock"):
+            current = self.load()
+            if current.get(key) != original:
+                raise ValueError("The synopsis changed. Reopen it before editing.")
+            if text is not None and not text.strip():
+                raise ValueError("The synopsis cannot be empty")
+            previous = {k: v for k, v in original.items() if k != "previous"}
+            item = {**original, "previous": previous}
+            if text is None:
+                item["fingerprint"] = ""
+            else:
+                item.update(synopsis=text.strip(), manual=True)
+            current[key] = item
+            write_json_atomic(self.path, current)
 
     @staticmethod
     def current(entry: Optional[dict], fingerprint: str, lang: str) -> bool:
@@ -241,17 +264,21 @@ async def update(client, settings, target_lang: str, work_dir: str, chapter_work
     work_name = os.path.basename(chapter_work_dir)
     info: Dict[str, Any] = {"chapters": [name for name, _ in reversed(chapters)]}
 
+    expected = {}
+
     def outdated() -> list:  # reads every earlier chapter's pages: off the event loop (audit 2026-12-02)
         found = []
         for name, folder in chapters[:shown_count(known, chapters)]:
             entries = chapter_translations(os.path.join(folder, work_name), name)
-            if not entries:
+            notes = page_notes(os.path.join(folder, work_name))
+            if not entries and not notes:
                 continue
-            fingerprint = _fingerprint(entries)
+            text = chapter_text(entries, notes)
+            fingerprint = hashlib.sha256(f"synopsis-v2\0{target_lang}\0{name}\0{text}".encode()).hexdigest()
+            expected[_where(folder)] = fingerprint
             if store.current(store.find(known, name, folder), fingerprint, target_lang):
                 continue
-            found.append((name, folder, fingerprint,
-                          chapter_text(entries, page_notes(os.path.join(folder, work_name)))))
+            found.append((name, folder, fingerprint, text))
         return found
 
     todo = await asyncio.to_thread(outdated)
@@ -313,4 +340,6 @@ async def update(client, settings, target_lang: str, work_dir: str, chapter_work
             + (f"; not written: {', '.join(failed)}" if failed else ""))
         info.update(written=written, failed=failed, usage=totals)
         known = store.load()
-    return prompt_text(known, chapters), info
+    valid = {key: entry for key, entry in known.items() if key in expected
+             and store.current(entry, expected[key], target_lang)}
+    return prompt_text(valid, chapters), info

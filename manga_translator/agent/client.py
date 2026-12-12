@@ -7,6 +7,7 @@ import asyncio
 import logging
 import re
 import time
+import uuid
 from email.utils import parsedate_to_datetime
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -124,6 +125,8 @@ class OpenAIChatClient:
         self._no_stream: Set[str] = set()
         """Endpoints that rejected streaming or streamed without token counts: they get requests
         without it (the token counts drive compaction)."""
+        from .usage import Ledger
+        self.ledger = Ledger()
         self.session_id: Optional[str] = None
         """Sent as the ``session_id`` header, so a proxy that groups requests (for example an
         API proxy) shows one chapter run, with its recall and review calls, as one session."""
@@ -161,7 +164,11 @@ class OpenAIChatClient:
         effort = (effort or "").strip().lower()
         prompt_key = ":".join(p for p in (self.session_id, cache_key) if p) if cache_key else ""
 
+        request_id = uuid.uuid4().hex
+        attempt = 0
+
         async def operation(endpoint) -> ChatReply:
+            nonlocal attempt
             key = self._key(endpoint)
             extra: Dict[str, object] = {}
             if effort and key not in self._no_effort:
@@ -174,13 +181,23 @@ class OpenAIChatClient:
                     api = self._client(endpoint).chat.completions
                     args = dict(model=self.settings.model or endpoint.model_name, messages=messages, tools=tools,
                                 tool_choice=tool_choice, extra_headers=headers, **extra)
-                    if stream:
-                        message, usage = await self._streamed(api, args, endpoint)
-                    else:
-                        response = await api.create(**args)
-                        if not response.choices:
-                            raise RuntimeError("the API returned no choices")
-                        message, usage = response.choices[0].message, response.usage
+                    attempt += 1
+                    with self.ledger.attempt(key, args, cache_key, request_id, attempt, stream) as record:
+                        if stream:
+                            message, usage = await self._streamed(api, args, endpoint)
+                        else:
+                            response = await api.create(**args)
+                            usage = getattr(response, "usage", None)
+                            record["usage"] = usage
+                            if not response.choices:
+                                raise RuntimeError("the API returned no choices")
+                            message = response.choices[0].message
+                        record["usage"] = usage
+                        calls = [ToolCall(id=c.id, name=c.function.name, arguments=c.function.arguments or "{}")
+                                 for c in (message.tool_calls or [])]
+                        if not calls and not (message.content or "").strip():
+                            refusal = getattr(message, "refusal", None)
+                            raise RuntimeError(f"empty reply{': ' + refusal if refusal else ''}")
                     break
                 except BadRequestError as err:
                     text = str(err).lower()
@@ -200,11 +217,6 @@ class OpenAIChatClient:
                                        endpoint.base_url, err)
                     else:
                         raise
-            calls = [ToolCall(id=c.id, name=c.function.name, arguments=c.function.arguments or "{}")
-                     for c in (message.tool_calls or [])]
-            if not calls and not (message.content or "").strip():
-                refusal = getattr(message, "refusal", None)
-                raise RuntimeError(f"empty reply{': ' + refusal if refusal else ''}")
             details = getattr(usage, "prompt_tokens_details", None) if usage else None
             return ChatReply(content=message.content, tool_calls=calls,
                              prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0,

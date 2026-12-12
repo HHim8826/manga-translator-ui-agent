@@ -19,9 +19,10 @@ MAX_NAMES = 8
 REVISABLE = ("done", "incomplete", "edited")
 """Agent statuses of pages a check can go over: the agent finished them (``edited``: the user saved
 the page during a run)."""
+OUTPUT = "output"
 REDO = "redo"
 """What ``ask_rerun`` returns as the mode for "redo the steps that were not done"."""
-STEP_KEYS = (("inpaint_review", "Agents Inpaint"), ("proofread", "Agents Proofread"))
+STEP_KEYS = (("inpaint_review", "Agents Inpaint"), ("proofread", "Agents Proofread"), ("render", "Agents Render"))
 """The steps ``redo.py`` keeps, in its order, with the names the question shows."""
 
 
@@ -58,6 +59,12 @@ def rerun_question(t: Callable[..., str], states, lock: bool = True) -> Optional
     parts = []  # (text, shown): what happened is shown, the rules of the choices are folded
     if seen:
         parts.append((t("Agent Rerun Text", seen=len(seen), pages=len(states), done=len(done)), True))
+    missing = [s for s in seen if s.status == "missing_json"]
+    if missing:
+        from manga_translator.agent.resume import recovery_copy
+        for state in missing:
+            backup = recovery_copy(state.path)
+            parts.append((t("Agent JSON Missing", page=state.stem, backup=backup or "—"), True))
     if others:
         parts.append((t("Agent Rerun Translated", count=len(others),
                         pages=_names([s.stem for s in others], separator)), True))
@@ -313,6 +320,10 @@ def ask_rerun(parent, t: Callable[..., str], files: Sequence[str],
     if question["redo"]:
         choices.append((t("Agent Rerun Redo", count=len(question["redo"])),
                         t("Agent Rerun Redo Desc", steps=question["steps"]), True, (question["redo"], REDO)))
+    output = [s.path for s in states if s.status in REVISABLE and "render" in s.pending and not s.edited]
+    if output:
+        choices.append((t("Agent Retry Output", count=len(output)), t("Agent Retry Output Desc"),
+                        False, (output, OUTPUT)))
     if question["revise"]:
         choices.append((t("Agent Rerun Revise" if lock else "Agent Rerun Revise Unlocked",
                           count=len(question["revise"])),

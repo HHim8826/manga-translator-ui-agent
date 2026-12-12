@@ -563,6 +563,8 @@ class PageDoc:
 
     def set_text(self, rid, source_text: str, translation: str, category: str = "dialogue",
                  confidence: Optional[float] = None, ruby: str = "", reason: str = "") -> Region:
+        if not all(isinstance(value, str) for value in (source_text, translation, ruby, reason, category)):
+            raise RegionError("source_text, translation, ruby, reason and category must be strings")
         region = self._notes_free(self._not_a_note(self._unlocked(self.get(rid))))
         confidence = _confidence(confidence)
         translation = with_breaks(translation)

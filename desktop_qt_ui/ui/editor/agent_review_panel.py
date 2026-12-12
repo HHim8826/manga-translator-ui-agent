@@ -12,7 +12,7 @@ import os
 from typing import Callable, List, Optional
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QHBoxLayout, QTreeWidgetItem, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QTreeWidgetItem, QVBoxLayout, QWidget
 from qfluentwidgets import CaptionLabel, PushButton, TreeWidget
 
 from manga_translator.agent import review as agent_review
@@ -65,7 +65,7 @@ class AgentReviewPanel(QWidget):
         self.detail_label.setWordWrap(True)
         self.detail_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.detail_label.hide()
-        buttons = QHBoxLayout()
+        buttons = QVBoxLayout()
         buttons.setSpacing(8)
         self.restore_button = PushButton(self)
         self.restore_button.clicked.connect(self._restore)
@@ -252,6 +252,8 @@ class AgentReviewPanel(QWidget):
         self.restore_button.setEnabled(bool(key) and key[0] == "skipped" and self.review is not None
                                        and not self._restored(self.review.skipped[key[1]]))
         unit = self._unit(key[1]) if key and key[0] == "attempt" else None
+        self.restore_button.setVisible(bool(key) and key[0] == "skipped")
+        self.attempt_button.setVisible(unit is not None)
         self.attempt_button.setEnabled(unit is not None and key[2] != unit.chosen)
         flag = self.review.flags[key[1]] if key and key[0] == "flag" and self.review is not None else None
         self.resolve_button.setEnabled(flag is not None)

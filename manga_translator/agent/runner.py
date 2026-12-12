@@ -333,11 +333,11 @@ class AgentRunner:
         content: Any = intro
         if self.fonts is not None:
             styles = styles_text(self.memory.font_styles, self._font_number)
-            content = [{"type": "text", "text": intro + "\n\nFont sheet (set_font_style font):\n" + self.fonts.sheet_text()
-                        + "\n\nFont styles (set_text style):\n" + styles}]
+            content = [{"type": "text", "text": "Font sheet (set_font_style font):\n" + self.fonts.sheet_text()}]
             if self.fonts.sheet_url:
                 content.append({"type": "image_url", "image_url": {"url": self.fonts.sheet_url,
                                                                    "detail": self.settings.image_detail}})
+            content.append({"type": "text", "text": intro + "\n\nFont styles (set_text style):\n" + styles})
         self.preamble = [{"role": "system", "content": self.system_prompt()},
                          {"role": "user", "content": content}]
 
@@ -489,7 +489,8 @@ class AgentRunner:
         no earlier page has an image."""
         from . import images
         count = self.settings.context_page_images
-        if not count or self.settings.whole_chapter_conversation:
+        if (not count or self.settings.whole_chapter_conversation
+                or (self.settings.conversation_pages > 1 and self.history)):
             return "", []
         names, urls = [], []
         for name in self._earlier_pages(doc.stem)[-count:]:
@@ -591,7 +592,9 @@ class AgentRunner:
         self.session.last_prompt_tokens = 0
 
     async def _complete(self, page_index: int) -> ChatReply:
-        reply = await self.client.complete(self.request_messages(page_index), self.registry.schemas(), "required",
+        from .usage import for_page
+        reply = await for_page(self.client, self.session.page_name, self.request_messages(page_index),
+                               self.registry.schemas(), "required",
                                            effort=self.settings.reasoning_effort, cache_key="translator")
         self.session.last_prompt_tokens = reply.prompt_tokens
         for key in ("prompt_tokens", "completion_tokens", "cached_tokens"):
@@ -603,8 +606,13 @@ class AgentRunner:
         return reply
 
     # --- recall check -------------------------------------------------------
+    def _can_recall(self, path: str) -> bool:
+        from ..utils.path_manager import find_json_path
+        return (not self.should_stop() and os.path.normcase(os.path.abspath(path)) not in self.preprocess_failed
+                and not json_guard.taken(find_json_path(path)))
+
     def _start_recall(self, index: int) -> None:
-        if self.settings.recall_pass and 0 <= index < len(self.pages) and index not in self._recall_tasks:
+        if self.settings.recall_pass and 0 <= index < len(self.pages) and index not in self._recall_tasks and self._can_recall(self.pages[index]):
             self._recall_tasks[index] = asyncio.ensure_future(self._recall_request(self.pages[index]))
 
     def load_doc(self, path: str) -> PageDoc:
@@ -617,6 +625,8 @@ class AgentRunner:
 
     async def _recall_request(self, path: str) -> List[dict]:
         from . import images
+        if not self._can_recall(path):
+            return []
         doc = self.load_doc(path)
         page = images.open_page(path)
         marked = images.draw_marks(page, [(r.id, r.bbox, "pending") for r in doc.active_regions()])
@@ -626,7 +636,10 @@ class AgentRunner:
                     {"role": "user", "content": [
                         {"type": "text", "text": size},
                         {"type": "image_url", "image_url": {"url": url, "detail": self.settings.image_detail}}]}]
-        reply = await self.client.complete(messages, [RECALL_TOOL], "required",
+        if not self._can_recall(path):
+            return []
+        from .usage import for_page
+        reply = await for_page(self.client, doc.stem, messages, [RECALL_TOOL], "required",
                                            effort=self.settings.review_reasoning_effort, cache_key="recall")
         for key in ("prompt_tokens", "completion_tokens", "cached_tokens"):
             self.totals[key] += getattr(reply, key)
@@ -640,7 +653,9 @@ class AgentRunner:
     async def _recall(self, index: int, doc: PageDoc) -> List[int]:
         """Add the regions the recall check found; returns their ids."""
         self._start_recall(index)
-        task = self._recall_tasks.pop(index)
+        task = self._recall_tasks.pop(index, None)
+        if task is None:
+            return []
         self._start_recall(index + 1)  # the next page's check runs while the agent works on this one
         try:
             items = await task
@@ -690,7 +705,8 @@ class AgentRunner:
         page = self.session.page_image
         url, shown = images.page_url(images.draw_marks(page, self.session.marks()), self.settings.page_image_max_side)
         checked = ", checked again: the list gives the current translations" if doc.revise else ""
-        recap = "" if self.settings.whole_chapter_conversation else self.recap(doc.stem)
+        shared = self.settings.whole_chapter_conversation or (self.settings.conversation_pages > 1 and self.history)
+        recap = "" if shared else self.recap(doc.stem)
         text = (f"{recap}Page {index + 1} of {len(self.pages)}: {os.path.basename(doc.image_path)} "
                 f"({page.width}x{page.height} px{', ' + shown if shown else ''}), "
                 f"{len(regions)} candidate region(s){checked}.\n"
@@ -715,7 +731,7 @@ class AgentRunner:
     # --- pages --------------------------------------------------------------
     async def run_page(self, index: int, doc: PageDoc) -> Dict[str, Any]:
         st = self.settings
-        if not st.whole_chapter_conversation:
+        if not st.whole_chapter_conversation and (index % st.conversation_pages == 0 or not self.history):
             if self.history:
                 self.fresh_page()
         else:
@@ -734,11 +750,15 @@ class AgentRunner:
             if self.should_stop():
                 raise AgentStopped()
             self.session.page_steps = step + 1
-            reply = await self._complete(index)
-            if reply.prompt_tokens > st.max_context_tokens:
-                doc.flag(None, "error", self._human("context_limit", tokens=reply.prompt_tokens))
+            from .usage import estimate, fits
+            messages, tools = self.request_messages(index), self.registry.schemas()
+            reply = await self._complete(index) if fits(messages, tools, st) else None
+            if reply is None or reply.prompt_tokens > st.max_context_tokens:
+                tokens = reply.prompt_tokens if reply else estimate(messages, tools)
+                doc.flag(None, "error", self._human("context_limit", tokens=tokens))
                 self.events.emit("flag", page=page, region=None, flag="error", reason="context limit")
-                break
+                doc.status = "incomplete"
+                return self._finish_page(doc)
             assistant = {"role": "assistant", "content": reply.content or None}
             if reply.tool_calls:
                 assistant["tool_calls"] = [{"id": c.id, "type": "function",
@@ -820,6 +840,17 @@ class AgentRunner:
         doc.flags.append({"region": None, "type": "conflict", "reason": reason, "agent": "translator"})
         self.events.emit("flag", page=doc.stem, region=None, flag="conflict", reason=reason)
 
+    def _publish_editor_text(self, path):
+        # A handed-over page contributes only committed text, never proposed notes.
+        from .work_memory import _page_lines
+        from ..utils.path_manager import find_json_path
+        source = find_json_path(path)
+        if source:
+            stem = page_stem(path)
+            for index, (original, text) in enumerate(_page_lines(source) or [], 1):
+                self.session.past.append(dict(page=stem, id=index, source=original, translation=text,
+                                              category="dialogue"))
+
     def _keep_users_page(self, doc: PageDoc) -> None:
         """The sidecar of a page the user saved in the editor before the agent got to it: its earlier
         record (or the page as the user saved it) with the status ``edited`` and the conflict flag. Not
@@ -851,6 +882,11 @@ class AgentRunner:
             reason = self._human("done_missing", missing=", ".join(f"#{i}" for i in missing))
             doc.flag(None, "other", reason)
             self.events.emit("flag", page=doc.stem, region=None, flag="other", reason=reason)
+        with json_guard.write_lock:
+            self._save_page(doc)
+        return self._publish_page(doc)
+
+    def _save_page(self, doc):
         if json_guard.taken(doc.json_path):  # saved in the editor while the agent worked on it
             copy = json_guard.keep_agent_version(doc.json_path, doc.json_data(), self.store.agent_dir)
             self._hand_over(doc, "during", file=copy)
@@ -858,8 +894,11 @@ class AgentRunner:
             doc.save()
             json_guard.note(doc.json_path)
         self.store.save_sidecar(doc.stem, doc.sidecar())
-        self.session.finish_page()
-        self.done_pages.append(doc.stem)
+
+    def _publish_page(self, doc):
+        if doc.status in ("done", "incomplete"):
+            self.session.finish_page()
+            self.done_pages.append(doc.stem)
         outcome = {"page": doc.stem, "image": doc.image_path, "status": doc.status, "confidence": doc.confidence,
                    "flags": len(doc.flags), "missing": doc.missing()}
         self.events.emit("page_done", page=doc.stem, status=doc.status, confidence=doc.confidence,
@@ -899,6 +938,7 @@ class AgentRunner:
                 if json_guard.taken(doc.json_path):  # saved in the editor before the agent got to it
                     self._hand_over(doc, "later")
                     self._keep_users_page(doc)
+                    self._publish_editor_text(path)
                     outcome = {"page": stem, "image": path, "status": "edited", "confidence": None,
                                "flags": len(doc.flags), "missing": []}
                     self.events.emit("page_done", page=stem, status="edited", flags=len(doc.flags), missing=[],
@@ -907,9 +947,15 @@ class AgentRunner:
                     if self.on_page_done is not None:
                         self.on_page_done(outcome)
                     continue
-                json_guard.note(doc.json_path)
+                json_guard.watch(doc.json_path)
+                import copy
+                before = copy.deepcopy(self.memory.__dict__)
                 try:
                     outcome = await self.run_page(index, doc)
+                    if outcome["status"] == "edited":
+                        self.history = [(i, m) for i, m in self.history if i != index]
+                        self.memory.restore(before)
+                        self._publish_editor_text(path)
                     outcomes.append(outcome)
                     failures_in_a_row = 0
                     if self.on_page_done is not None:
@@ -917,6 +963,7 @@ class AgentRunner:
                 except (AgentStopped, asyncio.CancelledError):
                     # the stop button cancels the task: the page keeps what it has, marked stopped
                     ended = "stopped"
+                    self.memory.restore(before)
                     doc.status = "stopped"
                     try:
                         self._finish_page(doc)
@@ -925,6 +972,7 @@ class AgentRunner:
                     raise
                 except Exception as exc:
                     logger.exception(f"agent page {stem} failed")
+                    self.memory.restore(before)
                     failures_in_a_row += 1
                     doc.status = "error"
                     error = f"{type(exc).__name__}: {str(exc)[:300]}"

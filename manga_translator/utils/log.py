@@ -41,45 +41,18 @@ def init_logging():
         return
     _initialized = True
     
-    # ✅ 强制刷新标准输出（解决日志卡住问题）
-    import os
-    import sys
-    # 设置环境变量，禁用 Python 输出缓冲
-    os.environ['PYTHONUNBUFFERED'] = '1'
-    # 如果 stdout 有 reconfigure 方法，设置为无缓冲
-    if hasattr(sys.stdout, 'reconfigure'):
-        try:
-            sys.stdout.reconfigure(line_buffering=True)
-        except Exception:
-            pass
-    
-    # 强制添加 handler（不依赖 basicConfig）
+    # Leave the host's handlers intact (GUI, test capture, or a parent application).
     if not logging.root.handlers:
         handler = logging.StreamHandler(sys.stdout)
-        handler.setLevel(logging.INFO)
+        handler.setFormatter(Formatter())
+        handler.addFilter(Filter())
         logging.root.addHandler(handler)
-    
-    # 只修改 StreamHandler（控制台），不修改 FileHandler（日志文件）
-    # 这样可以保留 main.py 配置的文件日志处理器的原始格式
-    for h in logging.root.handlers:
-        if isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler):
-            h.setFormatter(Formatter())
-            h.addFilter(Filter())
-            h.setLevel(logging.INFO)
-            # ✅ 强制每次日志后刷新输出
-            h.flush()
-    
-    # Explicitly set the root logger level
     root.setLevel(logging.INFO)
-    logging.getLogger().setLevel(logging.INFO)
+
 
 def set_log_level(level):
     root.setLevel(level)
-    # Also set the root logger level to ensure DEBUG messages pass through
-    logging.getLogger().setLevel(level)
-    # 同时设置所有handler的级别
-    for handler in logging.root.handlers:
-        handler.setLevel(level)
+    # Do not change the host application's root level or its handlers.
 
 def get_logger(name: str):
     return root.getChild(name)

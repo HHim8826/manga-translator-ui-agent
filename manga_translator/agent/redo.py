@@ -33,7 +33,8 @@ logger = logging.getLogger("manga_translator.agent")
 PENDING = "pending_steps.json"
 INPAINT_REVIEW = "inpaint_review"
 PROOFREAD = "proofread"
-STEPS = (INPAINT_REVIEW, PROOFREAD)
+RENDER = "render"
+STEPS = (INPAINT_REVIEW, PROOFREAD, RENDER)
 """In the order a redo does them: the review may change a page's mask, the proofreading its text."""
 
 

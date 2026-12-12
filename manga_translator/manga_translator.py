@@ -752,8 +752,8 @@ class MangaTranslator:
             try:
                 keep = not guard(image_path)
             except Exception as guard_err:
-                logger.debug(f"json_save_guard failed: {guard_err}")
-                keep = False
+                logger.warning(f"json_save_guard failed: {guard_err}")
+                return False
             if keep:
                 logger.info(f"JSON kept as the user saved it in the editor: {os.path.basename(image_path)}")
                 return True
@@ -949,8 +949,15 @@ class MangaTranslator:
 
             json_string = json.dumps(data, ensure_ascii=False, indent=4, cls=NumpyEncoder)
 
-            with open(text_output_file, 'wb') as f:
-                f.write(json_string.encode('utf-8'))
+            if guard is not None and not self.text_output_file:
+                from .agent import json_guard
+                with json_guard.write_lock:
+                    if not guard(image_path):
+                        return False
+                    json_guard.commit(text_output_file, json.loads(json_string))
+            else:
+                with open(text_output_file, 'wb') as f:
+                    f.write(json_string.encode('utf-8'))
             logger.info(f"JSON saved to: {text_output_file}")
             return True
         except Exception as e:
@@ -2455,7 +2462,12 @@ class MangaTranslator:
         # 5. Windows 特定：强制释放物理内存
         try:
             import ctypes
-            ctypes.windll.kernel32.SetProcessWorkingSetSize(-1, -1, -1)
+            kernel = ctypes.windll.kernel32
+            # Pseudo-handle -1 must be sign-extended to HANDLE on Win64.
+            trim = kernel.SetProcessWorkingSetSize
+            trim.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
+            if not trim(ctypes.c_void_p(-1), -1, -1):
+                return
             logger.debug('[MEMORY] Windows working set trimmed')
         except Exception:
             pass  # 非 Windows 系统时忽略
@@ -4946,7 +4958,6 @@ class MangaTranslator:
                 if not ctx.text_regions:
                     continue
                     
-                region_start_idx = len(all_texts)
                 for region_idx, region in enumerate(ctx.text_regions):
                     # 跳过 None 值，避免后续处理时出错
                     if region.text is not None:

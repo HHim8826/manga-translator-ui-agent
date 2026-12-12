@@ -82,14 +82,21 @@ class EventLog:
             self._fh.close()
 
 
-def read_events(path: str) -> List[Dict[str, Any]]:
+def read_events(path: str, *, invalid=None) -> List[Dict[str, Any]]:
+    """Ignore torn writes and JSON that cannot be a workflow event."""
     events = []
-    with open(path, "r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if line:
-                try:
-                    events.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
+    with open(path, "rb") as fh:
+        for line_number, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except (ValueError, UnicodeError):
+                item = None
+            if (not isinstance(item, dict) or not isinstance(item.get("type"), str)
+                    or not item["type"]):
+                if invalid is not None:
+                    invalid.append(line_number)
+                continue
+            events.append(item)
     return events

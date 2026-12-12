@@ -603,6 +603,18 @@ def _settings_structure_signature(self, config: dict) -> str | None:
         return None
 
 
+def _sync_agent_history_controls(view, whole_chapter=None):
+    bindings = getattr(view, "_settings_value_bindings", {})
+    images = bindings.get("agent.context_page_images")
+    whole = bindings.get("agent.whole_chapter_conversation")
+    if images and whole:
+        if whole_chapter is None:
+            whole_chapter = whole[0].isChecked()
+        images[0].setEnabled(not whole_chapter)
+        if "agent.conversation_pages" in bindings:
+            bindings["agent.conversation_pages"][0].setEnabled(not whole_chapter)
+
+
 def _sync_setting_widget_values(self, config: dict) -> bool:
     bindings = getattr(self, "_settings_value_bindings", {})
     try:
@@ -633,6 +645,7 @@ def _sync_setting_widget_values(self, config: dict) -> bool:
             finally:
                 del blocker
 
+        _sync_agent_history_controls(self)
         upscale_binding = bindings.get("upscale.upscale_ratio")
         exists, upscaler = _resolve_config_value(config, "upscale.upscaler")
         if upscale_binding is not None and exists:
@@ -958,6 +971,8 @@ def _on_setting_changed(self, value, full_key, display_map=None):
     if full_key == "render.disable_system_fonts":
         set_system_fonts_enabled(not bool(final_value))
     
+    if full_key == "agent.whole_chapter_conversation":
+        _sync_agent_history_controls(self, final_value)
     self.setting_changed.emit(full_key, final_value)
     if full_key in {
         "translator.translator",
@@ -1421,6 +1436,8 @@ def _create_param_widgets(self, data, parent_layout, prefix=""):
             row = _ClickableRow(self, full_key, label_text, widget)
             value_widget = widget[0] if isinstance(widget, (list, tuple)) else widget
             self._settings_value_bindings[full_key] = (value_widget, dict(display_map or {}))
+            if full_key.startswith("agent."):
+                _sync_agent_history_controls(self)
             _append_settings_row(parent_layout, row)
             added_rows += 1
 
