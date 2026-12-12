@@ -1,0 +1,302 @@
+Subject: [PATCH] editor: keep preloaded exports out of TXT import and retry transient Windows replaces
+
+Selective backport of hgmzhn/manga-translator-ui db60bb48b6b3618b0b412811251a1fc705948427 (#348)
+https://github.com/hgmzhn/manga-translator-ui/commit/db60bb48b6b3618b0b412811251a1fc705948427
+Upstream author: 1738348785
+Base: d15ee0bc7a00aa66f8c7f70040149fac87279784 (local/main)
+
+Keep the local skip_txt_import guard. Include the two corresponding
+upstream regression tests. Exclude unrelated controller, export state
+and toast changes. This patch can be applied independently with git apply.
+
+diff --git a/desktop_qt_ui/services/export_service.py b/desktop_qt_ui/services/export_service.py
+index b83f8a5..180c0c9 100644
+--- a/desktop_qt_ui/services/export_service.py
++++ b/desktop_qt_ui/services/export_service.py
+@@ -36,6 +36,43 @@ if TYPE_CHECKING:
+     from editor.controller_export_service import ExportJob
+ 
+ 
++_WINDOWS_TRANSIENT_REPLACE_WINERRORS = frozenset({5, 32})
++_ATOMIC_REPLACE_RETRY_DELAYS = (0.02, 0.05, 0.1, 0.15, 0.2, 0.3)
++
++
++def _atomic_replace_file(
++    src: str,
++    dst: str,
++    *,
++    logger: Optional[logging.Logger] = None,
++    retry_delays: tuple[float, ...] = _ATOMIC_REPLACE_RETRY_DELAYS,
++) -> None:
++    """Atomically replace dst with src, retrying briefly on Windows access/sharing contention."""
++    for attempt, delay in enumerate((*retry_delays, None)):
++        try:
++            os.replace(src, dst)
++            return
++        except OSError as exc:
++            winerror = getattr(exc, "winerror", None)
++            is_transient_windows_lock = os.name == "nt" and (
++                isinstance(exc, PermissionError)
++                or winerror in _WINDOWS_TRANSIENT_REPLACE_WINERRORS
++            )
++            if not is_transient_windows_lock or delay is None:
++                raise
++            if logger is not None:
++                logger.warning(
++                    "Transient error replacing %s -> %s (attempt %d/%d): %s; retrying in %.2fs",
++                    src,
++                    dst,
++                    attempt + 1,
++                    len(retry_delays),
++                    exc,
++                    delay,
++                )
++            time.sleep(delay)
++
++
+ @dataclass(frozen=True, slots=True)
+ class BackendRenderResult:
+     image: Image.Image
+@@ -112,7 +149,7 @@ class ExportService:
+                 quality=save_quality,
+                 format=resolve_pil_image_format(inpainted_path),
+             )
+-            os.replace(temporary, inpainted_path)
++            _atomic_replace_file(temporary, inpainted_path, logger=self.logger)
+             temporary = None
+             self.logger.info(f"Wrote back exported inpainted image: {inpainted_path}")
+             return inpainted_path
+@@ -808,7 +845,7 @@ class ExportService:
+                 )
+                 f.flush()
+                 os.fsync(f.fileno())
+-            os.replace(temp_path, json_path)
++            _atomic_replace_file(temp_path, json_path, logger=self.logger)
+             temp_path = None
+         finally:
+             if temp_path and os.path.exists(temp_path):
+@@ -850,7 +887,7 @@ class ExportService:
+                 raise Exception(f"Temporary file was not created: {temp_output_path}")
+ 
+             # 原子性替换
+-            os.replace(temp_output_path, output_path)
++            _atomic_replace_file(temp_output_path, output_path, logger=self.logger)
+             self.logger.info(f"Image saved: {output_path}")
+ 
+         except Exception as e:
+diff --git a/manga_translator/manga_translator.py b/manga_translator/manga_translator.py
+index 82a92ba..f856b9b 100644
+--- a/manga_translator/manga_translator.py
++++ b/manga_translator/manga_translator.py
+@@ -1285,13 +1285,9 @@ class MangaTranslator:
+                 find_txt_files,
+             )
+             
+-            # 获取默认模板路径
+-            template_path = self._get_default_template_path()
+-            if not template_path or not os.path.exists(template_path):
+-                logger.warning("Template file not found, skipping TXT to JSON import")
+-                return
+-            
+-            # 收集需要处理的图片路径
++            # 收集需要处理的图片路径（跳过已注册内存直通载荷的编辑器导出，
++            # 避免后台导出重写磁盘 JSON 并与编辑器保存发生文件锁/覆盖竞争）
++            preloaded_payloads = getattr(self, '_preloaded_load_text_payloads', None) or {}
+             image_paths = []
+             for image, config in images_with_configs:
+                 image_path = None
+@@ -1300,13 +1296,23 @@ class MangaTranslator:
+                 elif isinstance(image, (str, os.PathLike)):
+                     image_path = os.fspath(image)
+ 
+-                if image_path:
+-                    image_paths.append(image_path)
+-                else:
++                if not image_path:
++                    continue
++                if image_path in preloaded_payloads:
++                    logger.debug(
++                        f"Skipping TXT to JSON import for preloaded editor export: {os.path.basename(image_path)}"
++                    )
+                     continue
++                image_paths.append(image_path)
+             
+             if not image_paths:
+                 return
++
++            # 获取默认模板路径
++            template_path = self._get_default_template_path()
++            if not template_path or not os.path.exists(template_path):
++                logger.warning("Template file not found, skipping TXT to JSON import")
++                return
+             
+             # 批量处理TXT导入
+             success_count = 0
+@@ -3678,8 +3684,20 @@ class MangaTranslator:
+             return plan.merge_results(contexts)
+ 
+         if self.load_text and not self.skip_txt_import:
+-            logger.info("Load text mode detected: Auto-importing translations from TXT to JSON...")
+-            self._preprocess_load_text_mode(images_with_configs)
++            preloaded_payloads = getattr(self, '_preloaded_load_text_payloads', None) or {}
++            has_disk_load_text = False
++            for img, _ in images_with_configs:
++                img_path = None
++                if hasattr(img, 'name') and img.name:
++                    img_path = img.name
++                elif isinstance(img, (str, os.PathLike)):
++                    img_path = os.fspath(img)
++                if img_path and img_path not in preloaded_payloads:
++                    has_disk_load_text = True
++                    break
++            if has_disk_load_text:
++                logger.info("Load text mode detected: Auto-importing translations from TXT to JSON...")
++                self._preprocess_load_text_mode(images_with_configs)
+ 
+         if self.replace_translation:
+             logger.info("Replace translation mode detected: Will extract translations from translated images")
+diff --git a/test/test_export_inmemory_payload.py b/test/test_export_inmemory_payload.py
+index cc9897c..66506da 100644
+--- a/test/test_export_inmemory_payload.py
++++ b/test/test_export_inmemory_payload.py
+@@ -357,6 +357,140 @@ def test_empty_text_regions_do_not_persist_detector_mask():
+         assert "mask_raw" not in image_data
+         assert "mask_is_refined" not in image_data
+ 
++
++def test_preloaded_editor_export_skips_txt_to_json_preprocess(monkeypatch, tmp_path):
++    """编辑器内存直通导出时不应触发 TXT->JSON 预处理写盘，避免与保存竞争或覆盖编辑。"""
++    import json as jsonlib
++
++    import desktop_qt_ui.services.workflow_service as workflow_service
++    from editor.controller_export_service import ExportJob
++    from manga_translator.config import Config, TranslatorConfig
++    from manga_translator.manga_translator import MangaTranslator
++    from manga_translator.utils.path_manager import (
++        get_json_path,
++        get_original_txt_path,
++    )
++    from services.export_service import ExportService
++
++    image_path = tmp_path / "078 (2).png"
++    base_img = Image.new("RGB", (128, 96), "white")
++    base_img.save(image_path)
++
++    json_path = Path(get_json_path(str(image_path), create_dir=True))
++    edited_regions = _make_regions()
++    edited_regions[0]["translation"] = "EDITED_IN_EDITOR"
++    original_json_text = jsonlib.dumps(
++        {str(image_path): {"regions": edited_regions}},
++        ensure_ascii=False,
++        indent=2,
++    )
++    json_path.write_text(original_json_text, encoding="utf-8")
++
++    orig_txt_path = Path(get_original_txt_path(str(image_path), create_dir=True))
++    orig_txt_path.write_text("原文: hello\n译文: STALE_FROM_TXT\n", encoding="utf-8")
++
++    called = []
++
++    def _fake_update(txt_path, target_json, tpl_path):
++        called.append((txt_path, target_json))
++        return "ok"
++
++    monkeypatch.setattr(
++        workflow_service, "safe_update_large_json_from_text", _fake_update
++    )
++
++    translator = MangaTranslator(params={"load_text": True, "translator": "none"})
++    cfg = Config(translator=TranslatorConfig(translator="none"))
++    with Image.open(image_path) as img_preloaded:
++        img_preloaded.name = str(image_path)
++        translator.set_preloaded_load_text_payload(
++            str(image_path), {"regions": [], "editor_export_base_kind": "source"}
++        )
++        translator._preprocess_load_text_mode([(img_preloaded, cfg)])
++    assert called == []
++
++    translator.set_preloaded_load_text_payload(str(image_path), None)
++    with Image.open(image_path) as img_disk:
++        img_disk.name = str(image_path)
++        translator._preprocess_load_text_mode([(img_disk, cfg)])
++    assert len(called) == 1
++    assert called[0][1] == str(json_path)
++
++    called.clear()
++    service = ExportService()
++    output_path = tmp_path / "manga_translator_work" / "result" / "078 (2).png"
++    job = ExportJob(
++        automatic=True,
++        source_path=str(image_path),
++        output_path=str(output_path),
++        export_base=ExportBase("source", base_img, base_img, None, None),
++        regions=edited_regions,
++        config=_make_config_dict(),
++    )
++    base_img.close()
++    result = service.execute_export_job(job)
++    job.release_resources()
++
++    assert result.error is None
++    assert output_path.exists()
++    assert called == []
++    assert json_path.read_text(encoding="utf-8") == original_json_text
++
++
++@pytest.mark.skipif(os.name != "nt", reason="Windows transient file-lock retry")
++def test_atomic_replace_retries_on_transient_windows_access_denied(
++    monkeypatch, tmp_path
++):
++    """Windows 下 os.replace 遇到瞬时 WinError 5 应退避重试并成功落盘；永久失败须清理临时文件。"""
++    from manga_translator.utils.path_manager import get_json_path
++    from services import export_service as export_service_module
++    from services.export_service import ExportService
++
++    src = tmp_path / ".page_translations.json.abc.tmp"
++    dst = tmp_path / "page_translations.json"
++    src.write_text('{"new": true}', encoding="utf-8")
++    dst.write_text('{"old": true}', encoding="utf-8")
++
++    real_replace = os.replace
++    attempts = {"count": 0}
++    slept = []
++
++    def _flaky_replace(a, b):
++        attempts["count"] += 1
++        if attempts["count"] < 3:
++            raise PermissionError(13, "Access is denied", a, 5, b)
++        return real_replace(a, b)
++
++    monkeypatch.setattr(export_service_module.os, "replace", _flaky_replace)
++    monkeypatch.setattr(export_service_module.time, "sleep", slept.append)
++
++    export_service_module._atomic_replace_file(
++        str(src), str(dst), retry_delays=(0.01, 0.02, 0.03)
++    )
++    assert attempts["count"] == 3
++    assert slept == [0.01, 0.02]
++    assert dst.read_text(encoding="utf-8") == '{"new": true}'
++    assert not src.exists()
++
++    locked_img = tmp_path / "locked.png"
++    Image.new("RGB", (32, 32), "white").save(locked_img)
++    locked_json = Path(get_json_path(str(locked_img), create_dir=True))
++    locked_json.write_text('{"original": true}', encoding="utf-8")
++
++    def _always_denied(a, b):
++        raise PermissionError(13, "Access is denied", a, 5, b)
++
++    monkeypatch.setattr(export_service_module.os, "replace", _always_denied)
++    monkeypatch.setattr(export_service_module.time, "sleep", lambda _d: None)
++
++    service = ExportService()
++    with pytest.raises(PermissionError):
++        service.save_editor_project(
++            str(locked_img), [], None, _make_config_dict()
++        )
++    assert locked_json.read_text(encoding="utf-8") == '{"original": true}'
++    assert not list(locked_json.parent.glob("*.tmp"))
++
+ def main():
+     test_payload_parsing_matches_file_parsing()
+     test_export_end_to_end_inmemory()

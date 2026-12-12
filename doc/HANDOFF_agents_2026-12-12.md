@@ -1,0 +1,94 @@
+# AI Agents 交接與驗收
+
+**2026-12-12 · Windows / Qt / CLI**　[審查與修正對照](REVIEW_agents_2026-12-12.md#delivery) · [中文使用指南](USAGE.md#ai-agent-续跑与检查) · [English guide](en/USAGE.md#ai-agent-recovery-and-review)
+
+## 先看結論
+
+- 原有 10 個行為回歸案例已修復。合併範圍包括編輯器匯出、提示詞預覽、貼上檔案、拉丁文字行距與 API OCR。沒有替換模型或環境。
+- **還不能宣稱快取達 96%。** 歷史 16 份執行紀錄的加權命中率為 88.78%，最近四次為 82.79%。本次沒有使用私人金鑰或將作品送至外部服務。下一次驗收應從新版完整用量、真實 GPU 輸出及人工盲評開始。
+- 兩條分支沿用各自歷史。本機 `local/main` 從 `d15ee0b` 起，程式與指南到 `ee34406`。發布到 [HHim8826/manga-translator-ui-agent 的 agents 分支](https://github.com/HHim8826/manga-translator-ui-agent/tree/agents)，從 `d96d5a9` 起，程式與指南到 `4a34ef8`。報告與本文件在後續文件提交中。兩邊 README、既有設計稿、圖片及註解差異均保留。後續發布應在最新的 `agents` 基底整合所需提交，避免把本機私有開發資料一起推上去。
+
+## 桌面操作與故障處理
+
+| 遇到的情況 | 優先處理 | 應看到的結果 |
+|---|---|---|
+| 已翻譯但沒有成品 | 在 AI Agent 頁勾「只看未輸出」，懸停頁名檢查待辦。再次啟動同一章，選「只重試輸出」。 | 只渲染待輸出頁，其他待辦保留。檢查 `render_done.result` 為 `saved` 並實際打開成品。 |
+| 中途停止、校對或修復中斷 | 原章節重新啟動，選補做未完成步驟。先確認用量限制已解除。 | 只移除已完成步驟。修復或校對可能發出 API 請求。 |
+| 翻譯 JSON 缺失，或編輯器與工作流同時存檔 | 停止該頁的後續寫入，先複製現有檔案，再比較 `backups/`、`conflicts/` 和編輯器內的版本。 | 已偵測到的手改或讀取失敗頁會被保護。人工確認版本後再存檔與匯出。沒有可用備份時不能靠渲染重建譯文。 |
+| 摘要錯誤或語言不符 | 在「檢視作品記憶」選作品的 `synopses.json`，核對章節、來源、語言和術語。編輯後儲存該話，或按「下次重建這一話」。 | 一次保存選取的一話。手動重建會使該筆失效，下次作為前文且有足夠材料時再生成。開啟後若檔案被其他工作更新，重新載入再處理。 |
+| 重播錯檔、壞行或不完整紀錄 | 查看標題與警告。無效標頭不會取代目前檢視。部分紀錄僅用於診斷。 | 核對執行 ID 與章節，使用可信的完整 JSONL 進行成本比較。 |
+
+**CLI 直接模式**　從專案根目錄執行。下方兩項依待辦擇一，不搭配 `--subprocess`。輸出模式省去翻譯預檢和模型請求，仍需要正常的本機渲染環境。
+
+```powershell
+$chapter = 'D:\作品\第01話'
+python -m manga_translator local -i $chapter --agent-render-only
+# 若還要補做校對或修復，才使用下一行
+python -m manga_translator local -i $chapter --agent-redo
+```
+
+## 交接給維護者
+
+| 修改入口 | 主要責任與回歸重點 |
+|---|---|
+| [json_guard](../manga_translator/agent/json_guard.py)、[resume](../manga_translator/agent/resume.py)、[編輯器匯出](../desktop_qt_ui/services/export_service.py) | 監看、覆寫前重查、備份與衝突。檔案權限錯誤時保守停止寫入。鎖只協調同一行程內的寫入。 |
+| [workflow](../manga_translator/agent/workflow.py)、[redo](../manga_translator/agent/redo.py)、[proofread](../manga_translator/agent/proofread.py) | 逐頁結果、取消、背景工作清理、補做範圍與存圖回呼。翻譯的 `run_end` 可能早於最終輸出，勿只靠它判定成功。 |
+| [runner](../manga_translator/agent/runner.py)、[tools](../manga_translator/agent/tools.py)、[修復審查](../manga_translator/agent/inpaint_review.py) | 工具驗證、結束條件、對話邊界、前綴順序與影像策略。估算上限需要和供應商實際數字核對。 |
+| [work_memory](../manga_translator/agent/work_memory.py)、[synopses](../manga_translator/agent/synopses.py) | 本地快取、章節輸入指紋、語言與修訂衝突。摘要舊版指紋可能觸發一次重建。 |
+| [client](../manga_translator/agent/client.py)、[usage](../manga_translator/agent/usage.py)、[Agents 頁](../desktop_qt_ui/ui/main_page/pages/agents_page.py) | 每次傳輸嘗試、失敗與重送的計數，畫面和報表的加權口徑，以及重播、比較、補做和記憶入口。 |
+
+以每章的 `manga_translator_work/agent/` 為起點，`runs/*.jsonl` 記錄執行，`pending_steps.json` 記錄 `inpaint_review`、`proofread`、`render`。若預檢在章節啟動前就失敗，另查 `probes/`。保留這些檔案、翻譯 JSON、頁面資料、衝突副本、作品記憶與備份。放在本機的完整日誌可能含路徑、畫面文字和編輯理由。對外分享時只取統計。
+
+## 離線驗證
+
+- 本機整合版的 46 個 Agents 測試檔及 13 個相關測試檔共 **741 項通過**。發布分支在此基礎上重跑附件的 10 個原始案例，共 **751 項通過**，耗時 139.57 秒。附件與已納入測試目錄的 10 個案例重複計算，獨立案例數為 741。唯一警告是 `i18n_service.py` 使用已棄用的 `locale.getdefaultlocale()`。
+- 桌面使用合成事件及微軟正黑體，以 Qt 離屏模式測試 100%、125%、150% 縮放。繁中 1200 × 720、800 × 600、700 × 600 的時間軸可視高度分別為 411、253、237 px，最後一項已收合預覽。六語系編輯面板均可在測試字型下配置為 280 px。這些結果仍需實體顯示器、縮放及系統字型驗證。
+- 合成計量測試覆蓋 96% 邊界、95.9999%、缺少用量與重複匯入。這輪驗證未包含全倉庫測試、付費模型請求、實體 CUDA 批次、供應商實收費用或人工盲評。
+
+[十個原始案例](../test/test_agent_december_review.py)已納入標準測試，[恢復與用量案例](../test/test_agent_recovery_metrics.py)覆蓋同時間同大小改檔、不可讀檔、失敗重試、缺用量、窄版重播、記憶修正與分段等情境。另有[按章快取鍵測試](../test/test_agent_cache_key.py)。使用專案隨附 Python 3.12.13、可匯入的 pytest 8.4.2 與 PyQt6，未驗證專案鎖定的 pytest 9.1.1。以下命令假設目前 Python 環境已安裝上述測試相依套件。
+
+```powershell
+$env:PYTHONPATH = "$PWD;$PWD\test;$PWD\desktop_qt_ui"
+$env:PYTHONUTF8 = '1'
+$env:QT_QPA_PLATFORM = 'offscreen'
+$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
+$env:HF_HUB_OFFLINE = '1'
+$agents = Get-ChildItem -Path test -Filter 'test_agent*.py' | ForEach-Object { $_.FullName }
+$related = @(
+    'test/test_api_ocr_empty_and_cancel.py'
+    'test/test_api_ocr_empty_result.py'
+    'test/test_api_rotation_cooldown.py'
+    'test/test_prompt_preview_stability.py'
+    'test/test_file_list_clipboard_paste.py'
+    'test/test_editor_region_clipboard.py'
+    'test/test_rich_text_rendering.py'
+    'test/test_export_inmemory_payload.py'
+    'test/test_editor_save_on_leave.py'
+    'test/test_editor_auto_save_export_switch.py'
+    'test/test_editor_export_executor.py'
+    'test/test_editor_save_state.py'
+    'test/test_export_folder.py'
+)
+python -B -m pytest -p no:cacheprovider -q --tb=short $agents $related
+```
+
+## 96% 與成品品質驗收
+
+1. 以至少 3 話、50 頁的獨立工作副本建立基準，鎖定同一批頁序、詞庫和摘要起點、模型、供應商、推理強度、工具版本與圖片設定。優先涵蓋小字、手寫、複雜背景與跨頁指代。先確認可用額度和實驗成本，再執行線上批次。
+2. 先測現有預設，再一次只改一項。用 `agent.conversation_pages` 從 1 試到 3 或 5，關閉 `whole_chapter_conversation` 才生效。用 `agent.review_sheet_max_side` 從 0 試到 1024，觀察細字與殘字。另測 `agent.share_review_cache_key` 由關至開。固定字型樣張排序已是新版行為，若要隔離這一因素需使用相同計量程式的對照版本。分開記錄冷、暖啟動，禁止為拉高百分比而重送無用內容。
+3. 在桌面開啟 A，再按「比較執行紀錄」選 B。核對章節、檔名與順序。相同檔名也要自行核對實際輸入是否一致。逐頁 p50/p95 按 `page_start` 至 `page_done` 計算，採最近秩法。各話紀錄秒數為各自 `run_start` 至最後觀察到的結束或輸出事件區間加總，可能重疊。另從工作開始量到最後一頁實際存檔，以取得端到端耗時。
+4. 在專案根目錄只指定該組新紀錄。每個資料夾只讀直屬 JSONL。舊檔、重複檔、缺用量或不完整紀錄不能作為達標證明。
+
+```powershell
+python -B .\doc\REVIEW_agents_2026-12-12\cache_audit.py 'D:\實驗\A\runs'
+python -B .\doc\REVIEW_agents_2026-12-12\cache_audit.py 'D:\實驗\B\runs'
+```
+
+5. 核對所有角色、重試、失敗與預檢，確保可用輸入與快取用量覆蓋率 100%，無排除檔案，且 `100 × Σcached ≥ 96 × Σprompt`。再對帳每頁未命中、輸出 token、實收費用與執行時間。CLI 的 `target96=pass` 只代表輸入檔內計量達標，仍需驗證批次範圍、供應商回報及作品品質。
+6. 盲檢漏譯、誤擦、殘字、稱呼、斷行、溢框與人工修訂量。手改覆蓋須為零。抽查真實 Windows 桌面切換提示詞、貼上、編輯器離開與成品匯出。若品質下降，先把該實驗設定還原預設，保留紀錄供比較。
+
+## 復原與下一步
+
+- 只需關閉實驗時，將對話頁數設回 1，修復圖長邊設為 0，關閉同話共用修復鍵。這些設定不會還原已覆寫的成品。還原資料前先備份當前版本。
+- 若要撤回某一項程式修正，先在相應分支檢查提交和相依性，以新提交反向套用並重跑對應測試。不要在含有未提交設定的原始工作樹做硬重設。
+- 下一輪優先完成真實樣本驗收、量測總流程耗時與供應商實收，最後評估第 7.5 節延後的模型及編輯器變更。未執行磁碟清理，尤其勿直接刪除隨附 Python、模型、詞庫或作品資料。
