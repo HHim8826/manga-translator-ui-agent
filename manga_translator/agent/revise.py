@@ -191,6 +191,7 @@ def load_page(image_path: str, store: AgentStore, lock: bool = True, fonts=None,
             region.confidence = float(confidence) if isinstance(confidence, (int, float)) else None
             region.reasons = [str(r) for r in entry.get("reasons") or []]
             region.link_group = entry.get("link_group")
+            region.lettering_change = str(entry.get("lettering_change") or "")
             region.origin = str(entry.get("origin") or "detector")
             region.style = str(entry.get("style") or "")
             side_font = str(entry.get("font") or "")

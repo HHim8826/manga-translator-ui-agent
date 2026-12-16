@@ -222,7 +222,7 @@ class PipelineInpaintBackend:
         return saved
 
 
-async def _proofread(proofreader: Proofreader, pages: List[str], events: EventLog, log) -> dict:
+async def _proofread(proofreader: Proofreader, pages: List[str], events: EventLog, log, visual=None) -> dict:
     """The proofreading pass; an API failure is logged and the chapter goes on to render as it is. The
     pages are written down for a redo (``redo.py``) until a proofreading of them ends."""
     stems = [page_stem(p) for p in pages]
@@ -253,6 +253,10 @@ async def _proofread(proofreader: Proofreader, pages: List[str], events: EventLo
         for stem in set(stems) - set(complete):
             _note(redo_steps.failed, proofreader.store, redo_steps.PROOFREAD, [stem],
                   outcomes.get(stem, "unverified"))
+        if visual is not None:
+            for path in pages:
+                if outcomes.get(page_stem(path)) in ("done", "empty"):
+                    visual[_key(path)] = proofreader.totals["requests"]
     totals = proofreader.totals
     log(f"[Agent] Proofread: {result.get('revised', 0)} revised, {result.get('flagged', 0)} flagged, "
         f"{totals['requests']} requests, {totals['prompt_tokens']} prompt tokens ({totals['cached_tokens']} cached)")
@@ -548,6 +552,8 @@ class _RenderEvents:
     every page's result as soon as it is saved (and a replayed log finds it too)."""
 
     def __init__(self, chapters: Dict[str, Tuple[str, str]]):
+        self.visual = {}
+        self.exports = {}
         self.chapters = chapters  # work dir -> (run log path, run id)
         self.logs: Dict[str, EventLog] = {}
         self.stores = {}
@@ -600,6 +606,15 @@ class _RenderEvents:
             self._end(image, "failed", error=str(error), output=getattr(ctx, "output_path", None))
             return
         self.pending.pop(_key(image), None)
+        if _key(image) in self.visual:
+            from .visual import fingerprint
+
+            output = getattr(ctx, "output_path", None)
+            try:
+                version = fingerprint(image, output)
+            except Exception:
+                version = None
+            self.exports[_key(image)] = (image, output, version)
         from .resume import _store
         _note(redo_steps.done, _store(image), redo_steps.RENDER, [page_stem(image)])
         log = self._log(image)
@@ -845,7 +860,7 @@ async def _redo_chapter(pages: List[str], store: AgentStore, events: EventLog, c
                         should_stop: Callable[[], bool], backend, guard: Optional[RunGuard], log,
                         run_info: Dict[str, Any], work_memory: str = "",
                         prompt_name: str = "", prompt_path: str = "",
-                        render_only: bool = False) -> Tuple[List[dict], set]:
+                        render_only: bool = False, visual=None) -> Tuple[List[dict], set]:
     """The steps an earlier run could not do on a chapter's pages (``redo.py``): the inpaint review of
     each page, then the proofreading, then the font check of the proofread pages. No translation:
     the pages keep their text, and the proofreader leaves the boxes the user changed in the editor.
@@ -939,7 +954,7 @@ async def _redo_chapter(pages: List[str], store: AgentStore, events: EventLog, c
                                       should_stop, line_breaks=line_breaks, locked=locked,
                                       synopses=synopsis_text,
                                       earlier=_earlier(work_memory, store, prompt_name, prompt_path))
-            result = await _proofread(proofreader, to_proofread, events, log)
+            result = await _proofread(proofreader, to_proofread, events, log, visual)
             requests += proofreader.totals["requests"]
             completed = []
             for path in to_proofread:
@@ -1153,6 +1168,7 @@ async def run_agent_workflow(
         if breaks:
             log("[Agent] AI line breaks: on (translations get [BR] line breaks by the source line count)")
         outcomes: List[dict] = []
+        visual = {} if render and settings.proofread and not render_only else None
         translated = [0]
         _report(progress, "translate", 0, len(paths))
         reviewed: set = set()
@@ -1185,7 +1201,7 @@ async def run_agent_workflow(
                             bool(breaks), should_stop, inpaint_backend or PipelineInpaintBackend(translator, config),
                             guard, log, {"chapter": os.path.basename(os.path.dirname(work_dir)), "batch": batch_id},
                             work_memory=work_memory, prompt_name=prompt_name, prompt_path=prompt_file,
-                            render_only=render_only)
+                            render_only=render_only, visual=visual)
                     except AgentStopped:  # the stop button, as in a run (review 2026-11-28 B9)
                         raise asyncio.CancelledError("Agent workflow stopped by user")
                     reviewed |= redone
@@ -1239,6 +1255,7 @@ async def run_agent_workflow(
                                          fonts=font_service if settings.choose_fonts else None, line_breaks=breaks,
                                          font_styles=_work_styles(styles_path, font_service, log) if styles_path else None,
                                          run_info={"chapter": os.path.basename(os.path.dirname(work_dir)), "batch": batch_id,
+                                                   "visual_proofread": visual is not None,
                                                    "conversation_pages": settings.conversation_pages,
                                                    "share_review_cache_key": settings.share_review_cache_key,
                                                    "whole_chapter_conversation": settings.whole_chapter_conversation,
@@ -1270,7 +1287,7 @@ async def run_agent_workflow(
                                                           work_prompt, should_stop, line_breaks=bool(breaks),
                                                           synopses=synopsis_text,
                                                           earlier=runner.session.earlier_chapters)
-                                proof_task = asyncio.ensure_future(_proofread(proofreader, finished, events, log))
+                                proof_task = asyncio.ensure_future(_proofread(proofreader, finished, events, log, visual))
                             if review_task is not None:
                                 queue.put_nowait(None)
                                 review = await review_task
@@ -1372,6 +1389,7 @@ async def run_agent_workflow(
                 f"{os.path.basename(p)} ({s})" for p, s in left_out.items()))
         results: list = []
         render_events = _RenderEvents(chapter_logs)
+        render_events.visual = visual or {}
         batch_progress.stage, batch_progress.total = "render", len(render_items)
         _report(progress, "render", 0, len(render_items))
         saved_hook = getattr(translator, "on_result_saved", None)
@@ -1393,6 +1411,35 @@ async def run_agent_workflow(
                     results.extend(await translator.translate_batch(batch, save_info=render_info))
                     batch_progress.offset += len(batch)
             render_events.finish(results)
+            if visual:
+                from .visual import inspect_chapter
+
+                # Only the on_result_saved hook identifies current, successfully exported pages.
+                # Keep chapter and reading order even when rendering in separate reuse batches.
+                for work_dir, chapter_paths in group_by_chapter(paths):
+                    planned = [p for p in chapter_paths if _key(p) in visual]
+                    if not planned:
+                        continue
+                    pairs = [render_events.exports.get(_key(p), (p, None, None)) for p in planned]
+                    events = render_events._log(planned[0])
+                    if events is None:
+                        continue
+                    ledger = getattr(client, "ledger", None)
+                    if ledger is not None:
+                        ledger.attach(events)
+                    try:
+                        budget = max(0, settings.proofread_steps - visual[_key(planned[0])])
+                        count = await inspect_chapter(client, settings, target_lang, render_events.stores[work_dir],
+                                                      events, pairs, budget, should_stop)
+                        log(f"[Agent] Original vs export checked: {count}/{len(chapter_paths)} pages")
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        logger.exception("agent: visual inspection failed; exports kept")
+                        events.emit("error", agent="proofread", error=f"Visual inspection: {type(exc).__name__}")
+                    finally:
+                        if ledger is not None:
+                            ledger.log = None
         except asyncio.CancelledError:
             render_events.stopped()
             raise

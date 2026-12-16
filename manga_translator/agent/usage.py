@@ -228,7 +228,9 @@ def workflow_issues(events):
     if (end.get("reason") or number(end, "done") != len(names)
             or number(end, "total") != len(names) or number(end, "pages") != len(names)):
         issues["incomplete_translation"] += 1
-    translated, saved = set(), set()
+    translated, saved, inspected = set(), set(), set()
+    visual_expected = bool(start.get("visual_proofread"))
+    visual_finished = False
     started = ended = rendering = False
     active = Counter()
     for event in events:
@@ -253,6 +255,18 @@ def workflow_issues(events):
             active[(kind.split("_")[0], stem)] -= 1
             if event.get("finished") is False or event.get("skipped"):
                 issues["unfinished_review"] += 1
+        elif kind == "visual_start":
+            visual_expected = True
+            active[("visual", None)] += 1
+        elif kind == "visual_page":
+            if (stem not in saved or stem in inspected or event.get("status") not in ("checked", "flagged")
+                    or number(event, "images") != 2 or not event.get("output_sha256")):
+                issues["unfinished_review"] += 1
+            else:
+                inspected.add(stem)
+        elif kind == "visual_done":
+            active[("visual", None)] -= 1
+            visual_finished = inspected == expected and number(event, "checked") == len(expected)
         elif kind == "render_start":
             if not ended or rendering or number(event, "pages") != len(names) or event.get("skipped"):
                 issues["invalid_render_plan"] += 1
@@ -274,7 +288,7 @@ def workflow_issues(events):
                     issues["pending_review"] += 1
     if translated != expected:
         issues["missing_translation"] += 1
-    if any(active.values()):
+    if any(active.values()) or (visual_expected and not visual_finished):
         issues["unfinished_review"] += 1
     if not rendering or saved != expected:
         issues["missing_output"] += 1

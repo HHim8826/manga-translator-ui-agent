@@ -179,6 +179,18 @@ After completion:
 
 ## AI Agent recovery and review
 
+### Compare originals with the current exports
+
+Enable **Proofreading** to check the chapter text first. After saving, the agent sends the original and current export together to your configured API, up to two page pairs per call. Text and visual checks share the chapter’s `proofread_steps` limit. **Image input can increase API usage and costs.** Proofreading defaults to off. Retry output only makes no API requests.
+
+- A compared export may still have findings. Open the review list for details. The visual pass leaves the saved artwork unchanged.
+- Missing files, edits during inspection, missing model responses and exhausted budgets leave pages unchecked. The timeline lists the affected pages. Partial completion indicates unfinished translation.
+- In the preview, ✓ marks a translated box and ↗ marks a note beside retained text. The comparison title identifies the restored background or the actual result.
+- Keep sales copy and publisher notices intact. Split mixed copy and translate story references to volumes. Typeset speech, thoughts and narration in place. Reserve side notes for isolated lettering embedded in complex artwork.
+- Adjacent single lines in one sentence can share a type size. Use `lettering_change` in `link_regions` to explain deliberate contrasts. For a read-only font trial, pass the sheet number to `preview_render` as `font`, or 0 for the default. Check stroke-weight warnings against the original.
+
+### Recover work and check progress
+
 The AI Agent page tracks translation, proofreading, saved output and pending pages separately. A dash indicates missing page-level proofreading data. Use **Missing output** to filter pages without a saved result. Hover over a page for pending steps. In a narrow window, collapse the preview and select a row to read its full reason.
 
 - Start AI Agent again on the same chapter. **Retry output only** renders pending pages using the saved translations and leaves other steps pending. In direct CLI mode, run `python -m manga_translator local -i "chapter" --agent-render-only`. Use `--agent-redo` to repeat outstanding review steps, which may incur API charges. Neither option supports `--subprocess`.

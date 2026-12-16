@@ -21,6 +21,12 @@ also merges a few upstream pull requests that aren't merged upstream yet, and fi
 > **Note:** This branch is maintained by one person and isn't an official upstream release. Don't report
 > problems with the AI Agent workflow to the upstream project.
 
+## Visual review and lettering · 2026-12-16
+
+With [chapter proofreading](doc/en/USAGE.md#ai-agent-recovery-and-review) enabled, the agent checks the chapter text first. The configured API then receives originals paired with this run’s exports, up to two pairs per call within the chapter limit. Image input can increase costs. The timeline distinguishes incomplete translation, unchecked exports and findings.
+
+Publisher promotions stay intact. Dialogue, thoughts and narration stay in place. The agent can preview candidate fonts, check linked lines and detect weak emphasis. The illustrations and cache measurements below predate these changes. This release was tested offline.
+
 ## Summary
 
 The [2026-12-13 retest](#three-page-retest) completed all three pages. The API reported 1,709,515 input tokens across 58 requests. **83.40%** were cached, below the 96% goal. The first chapter start and the last rendered page were 14 minutes and 6 seconds apart, excluding startup and preflight.
@@ -61,6 +67,7 @@ flowchart TD
     I --> F["Font check<br>replaces fonts that miss characters"]
     PR --> F
     F --> RD["Render"]
+    RD --> V["If proofreading is enabled, compare originals with saved exports"]
     T -.-> M[("Memory<br>glossary, characters, story summary")]
     M -.-> T
 ```
@@ -127,7 +134,7 @@ translation agent works, to save time.
 | Recall check | Before each page, a separate model call looks for text the detector missed (handwriting, small text, text outside boxes). What it finds is snapped to the strokes and added as regions. The check for the next page runs while the translation agent works on the current one. | On |
 | Translation agent | Looks at the whole page and the candidate regions, zooms in to read small or handwritten text again, and writes the source text, translation, line breaks, and reading order. It merges or splits regions, skips sound effects, and records glossary terms, characters, and a story summary. | On |
 | Inpaint review agent | One separate conversation per page. The app first checks the inpainting (leftover text, broken lines, changes outside the mask), and boxes on a flat background are filled with the paper color. For areas with problems, the model adjusts the mask, protects art lines, and inpaints again, up to 3 times. | On |
-| Proofreading agent | After translation, reads the whole chapter's translations at once and fixes only what's really wrong. | Off |
+| Proofreading agent | Checks the chapter text, then compares each original with the current export and flags visual issues. | Off |
 | Fonts | The translation agent may give narration, handwriting, or a sign an installed font that looks like the original lettering. At the end, a box whose font lacks a character gets the most similar installed font that has them all. Each change is checked by rendering the box with both fonts; a change that would move or resize the text isn't made. | On |
 
 ### Translation agent tools
@@ -280,7 +287,7 @@ million output tokens. Replace them with the real prices of your model and provi
 
 You find these settings on the **AI Agent** tab of the **Settings** page:
 
-- **Proofreading** (`proofread`) is off by default; turning it on adds about 4–7% prompt tokens.
+- **Proofreading** (`proofread`) defaults to off. The previous text pass added about 4–7% in prompt tokens. The new visual pass adds image input and has not been benchmarked online.
 - **Inpaint review** (`inpaint_review`) takes 19–39%. Without it, the app keeps the first inpainting and doesn't
   check or redo it.
 - **Recall check** (`recall_pass`) takes only 1–3% and adds text the detector missed, so we recommend keeping it.

@@ -1036,7 +1036,8 @@ class FontService:
             return f" (no vertical {lacks})" if lacks else ""
 
         lines = [f"0: {self.default_font} (the user's font, for normal dialogue){note(self.default_face())}"]
-        lines += [f"{i}: {face.label}{note(face)}" for i, face in enumerate(self.choices, start=1)]
+        lines += [f"{i}: {face.label} (weight {face.weight}){note(face)}"
+                  for i, face in enumerate(self.choices, start=1)]
         return "\n".join(lines)
 
     def _same(self, a: str, b: str) -> bool:

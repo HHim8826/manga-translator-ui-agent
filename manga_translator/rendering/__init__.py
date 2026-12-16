@@ -1572,9 +1572,14 @@ def _layout_regions_to_font_size(
 
             # skip_font_scaling模式：使用region.font_size作为最终字体，完全跳过排版缩放
             # 编辑器导出时用户设多少字号就渲染多少，不做任何缩放
-            if skip_font_scaling:
+            # A split sentence in a single bubble was fitted as a group. Preserve the
+            # independent anchors without enlarging the shortest part to fill its box.
+            shared = getattr(region, "agent_column_size", None)
+            if skip_font_scaling or shared:
                 anchor_modes[region_idx] = skip_anchor_mode
                 fixed_font_size = region.font_size if region.font_size > 0 else round((img.shape[0] + img.shape[1]) / 200)
+                if shared and not skip_font_scaling:
+                    fixed_font_size = shared
                 logger.debug(f"[RESIZE] skip_font_scaling: region {region_idx} uses fixed font size {fixed_font_size}")
 
                 # 直接用固定字体大小计算文本框

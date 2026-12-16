@@ -35,6 +35,7 @@ from .settings import AgentSettings
 from .snap import snap_text
 from .store import AgentMemory, normalize
 from .font_styles import style_name
+from .lettering import crosses_rule, lost_marks, mixed_faces, notice
 from .work_glossary import WORK_CATEGORIES
 
 logger = logging.getLogger("manga_translator.agent")
@@ -340,7 +341,11 @@ async def preview_render(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
     region = s.doc.get(a["id"])
     if s.render_backend is None:
         raise RegionError("No local renderer. Use measure_bubble.")
-    url, outside = await diagnostics.render_preview(s, region)
+    candidate = a.get("font")
+    if candidate is not None and not 0 <= candidate <= len(s.font_choices):
+        raise RegionError(f"Use 0 (default) or a font on the sheet, 1-{len(s.font_choices)}.")
+    font = None if candidate is None else (s.font_choices[candidate - 1] if candidate else "")
+    url, outside = await diagnostics.render_preview(s, region, font)
     return ToolResult(text=f"#{region.id}: source (left), isolated local draft (right). Ink beyond the blue "
                       f"source box [left, top, right, bottom] in px: {outside}. The bubble may be larger. "
                       "Check the image before shortening or adjusting line breaks. Final rendering can differ.",
@@ -544,8 +549,20 @@ def _on_flat_ground(s: AgentSession, region: Region) -> bool:
                                             font_size=snap.font_size)
 
 
+def _preserve_notice(s, a):
+    if notice(a.get("source_text"), a.get("category")):
+        return skip_region(s, {"id": a["id"], "category": "other", "reason": "Publisher notice: keep as drawn"})
+    return None
+
+
 def note_region(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
     region = s.doc.get(a["id"])
+    kept = _preserve_notice(s, a)
+    if kept is not None:
+        return kept
+    if a.get("category") in ("dialogue", "narration") or region.link_group is not None:
+        raise RegionError("Translate speech, thoughts, narration and linked sentences in place with set_text. "
+                          "Use fit_region for nearby line art; do not leave a second copy beside it.")
     text = bracketed(a.get("translation", ""))
     if _on_flat_ground(s, region):
         raise RegionError(f"#{region.id} is on flat ground (plain paper or one flat color round it, as in a "
@@ -588,8 +605,7 @@ def note_region(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
         if away > near:
             raise RegionError(f"that spot puts the note {away:.0f} px from #{region.id}: a note sits right beside "
                               f"its text, within {near:.0f} px, so the reader sees which text it belongs to. Give a "
-                              f"spot that close, or leave box out: lines, screentone or a panel border under the "
-                              f"note are fine.")
+                              f"spot that close in the same panel, or translate in place.")
     else:
         try:
             angle = float(region.data.get("angle") or 0.0)
@@ -603,6 +619,8 @@ def note_region(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
         if place is None:
             raise RegionError(f"there is no room on the page beside #{region.id}: give box, an empty spot near it "
                               f"in page pixels, or cells of your last zoom")
+    if crosses_rule(_gray(s), region.bbox, place.bbox):
+        raise RegionError("That note would cross a panel boundary. Choose a box in this panel or use set_text.")
     note = s.doc.add_note(region.id, place, a.get("source_text", ""), a.get("category") or "other",
                       a.get("confidence"), a.get("reason", ""))
     others = [poly.tolist() for r in s.doc.active_regions() if r.id not in (region.id, note.id) for poly in r.polygons]
@@ -620,8 +638,8 @@ def note_region(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
     return ToolResult(
         text=(f"#{region.id} stays as drawn (green); its translation 「{place.text}」 is #{note.id}, {place.direction}, "
               f"{lines} line(s), font {place.font_size}px at [{nx1}, {ny1}, {nx2}, {ny2}], {where} (orange box), "
-              f"over {int(round(100 * place.ink))}% ink.{warning} Lines, screentone and panel borders under it are "
-              f"fine. Only if it covers a face or other text, note_region #{region.id} again with box: an empty spot "
+              f"over {int(round(100 * place.ink))}% ink.{warning} Keep it inside the same panel. If it crosses a border or "
+              f"covers artwork, a face or text, use set_text or call note_region #{region.id} again with box: an empty spot "
               f"right beside the text (within {NEAR * place.font_size:.0f} px of it), in page pixels or cells of "
               f"your last zoom. undo takes the note back."),
         images=[images.data_url(preview)], summary=f"#{region.id} → #{note.id}: {_short(place.text, 30)}")
@@ -634,7 +652,7 @@ def set_reading_order(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
 
 
 def link_regions(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
-    group = s.doc.link(a["ids"], a.get("reason", ""))
+    group = s.doc.link(a["ids"], a.get("reason", ""), a.get("lettering_change", ""))
     return ToolResult(text=f"Linked as sentence group {group}. Translate them so the parts read as one sentence.",
                       summary="+".join(f"#{i}" for i in a["ids"]))
 
@@ -704,7 +722,14 @@ def set_font_style(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
 
 
 def set_text(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
+    kept = _preserve_notice(s, a)
+    if kept is not None:
+        return kept
     category = a.get("category") or "dialogue"
+    old = s.doc.get(a["id"])
+    if category in ("dialogue", "narration") and lost_marks(
+            old.source_text or a.get("source_text"), old.translation, a.get("translation")):
+        raise RegionError("Retain the pause or question in the translation; erasure may remove its original marks.")
     try:
         style = _style_choice(s, a.get("style"), category, a.get("reason", ""))
     except RegionError as exc:
@@ -837,10 +862,16 @@ def mark_page_done(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
     agent_confidence = _confidence(a.get("confidence")) or 0.0
     issues = checks.page_issues(s)
     lang = checks.human_language(s.target_lang)
-    if issues and not s.review_shown:
+    mixed = list(mixed_faces(s.doc.active_regions()))
+    if (issues or mixed) and not s.review_shown:
         # One round of program checks: the model fixes what is wrong, then finishes.
         s.review_shown = True
         listed = "\n".join("- " + checks.agent_text(i) for i in issues)
+        for group in mixed:
+            ids = ", ".join(f"#{r.id}" for r in group)
+            listed += (f"\n- {ids}: linked sentence switches fonts. Compare strokes, not size alone. "
+                       "Use set_text with a shared style (default clears one), or link_regions again "
+                       "with lettering_change to explain a deliberate change visible in the original.")
         return ToolResult(
             text=("Not finished yet. The program checks found:\n" + listed + "\nFix what is really wrong "
                   "(zoom, set_text, ...); leave what is fine as it is. Then call mark_page_done again: the second "
@@ -864,6 +895,11 @@ def mark_page_done(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
             s.events.emit("flag", page=s.page_name, region=entry["region"], flag=flag_type, reason=reason,
                           source="check")
 
+    for group in mixed:
+        ids = ", ".join(f"#{r.id}" for r in group)
+        reason = {"CHT": "同一句切換字型，請核對原稿", "CHS": "同一句切换字体，请核对原稿"}.get(
+            lang, "Font change within one sentence: check against the source")
+        add_flag(group[-1].id, "layout", f"{reason} ({ids})")
     for issue in issues:
         if issue.code in checks.SERIOUS:
             add_flag(issue.region, checks.SERIOUS[issue.code], checks.human_text(lang, issue.code, **issue.detail))
@@ -943,12 +979,12 @@ TOOLS: List[Tool] = [
          _obj({"id": ID, "category": {"type": "string", "enum": list(SKIP_CATEGORIES)}, "reason": REASON},
               ["id", "category", "reason"]), skip_region, writes=True),
     Tool("note_region", "Keep a region's text as drawn and set its translation beside it in brackets, smaller: "
-         "for text written over detailed art (a map's labels on screentone between dashed lines, words across "
+         "only for isolated non-dialogue labels embedded in detailed art (a map's labels, words across "
          "hatching, hair or an object), where erasing it would break the drawing; text on flat ground (paper, one "
          "flat color, its own box or circle, also when an outline touches it) is refused. Leave box out: the program sizes the note to be read "
          "on the page and puts it on the spot next to the text that covers the least art and no other text, and "
-         "shows it; lines, screentone and panel borders under a note are fine. Only when that image shows the "
-         "note covering a face or other text, call it again with box (page pixels or cells of your last zoom): "
+         "shows it; lines, screentone and panel borders under a note can damage readability. Keep the note in the same panel. When the "
+         "note covers a face or other text, call it again with box (page pixels or cells of your last zoom): "
          "an empty spot right beside the text to center it on (a spot further away is refused); its size stays. "
          "set_text the region to translate it in its place instead.",
          _obj({"id": ID,
@@ -967,10 +1003,13 @@ TOOLS: List[Tool] = [
               ["id", "source_text", "translation", "category", "confidence", "reason"]), note_region, writes=True),
     Tool("set_reading_order", "Reading order of the regions on this page (right-to-left manga order by default).",
          _obj({"ids": IDS}, ["ids"]), set_reading_order, writes=True),
-    Tool("link_regions", "Mark regions as parts of one sentence that spans several bubbles.",
-         _obj({"ids": IDS, "reason": REASON}, ["ids", "reason"]), link_regions, writes=True),
+    Tool("link_regions", "Connect one utterance across columns or bubbles. Keep the same font unless the "
+         "source deliberately changes lettering. Re-link the full set to record an exception.",
+         _obj({"ids": IDS, "reason": REASON, "lettering_change": {"type": "string",
+               "description": "Only for intentional contrast: describe the visible change of lettering."}},
+              ["ids", "reason"]), link_regions, writes=True),
     Tool("set_text", "Save the exact source transcription and the translation of one region. "
-         "Call it once per region; several calls in one turn are fine.",
+         "Skip publishing notices. Keep speech in place. Several calls in one turn are fine.",
          _obj({"id": ID,
                "source_text": {"type": "string", "description": "Exact transcription of the original text, without ruby"},
                "ruby": {"type": "string", "description": "Furigana / side readings, if any, as 'base(reading)' pairs"},
@@ -1044,8 +1083,9 @@ TOOLS: List[Tool] = [
          _obj({"id": ID, "contrast": {"type": "boolean", "description": "Equalize contrast (default false)"}},
               ["id"]), retry_ocr),
     Tool("preview_render", "Inspect one saved draft after set_text. Shows source and local layout side by side. "
-         "Use only when fit is doubtful, before mark_page_done.",
-         _obj({"id": ID}, ["id"]), preview_render),
+         "Check size, stroke weight and fit before mark_page_done. Optional font previews a candidate "
+         "without changing the saved style (0 = default, otherwise its font sheet number).",
+         _obj({"id": ID, "font": {"type": "integer"}}, ["id"]), preview_render),
     Tool("compare_translation", "Check an optional candidate against the current draft, or the draft against "
          "its previous version. Includes terminology, character style hints and same-source examples. No edits.",
          _obj({"id": ID, "source_text": {"type": "string"}, "translation": {"type": "string"},

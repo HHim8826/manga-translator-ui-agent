@@ -275,6 +275,7 @@ class Region:
     skip_category: str = ""
     merged_into: Optional[int] = None
     link_group: Optional[int] = None
+    lettering_change: str = ""
     reasons: List[str] = field(default_factory=list)
     origin: str = "detector"
     """``detector``, ``agent`` (add_region), ``recall`` (the recall check), ``cut`` (split_region) or
@@ -487,7 +488,10 @@ class PageDoc:
         for r in self.active_regions():
             state = "skipped" if r.skipped else "flagged" if r.id in flagged else \
                 "done" if r.translation else "pending"
-            out.append([r.id, *r.bbox, state])
+            box = [r.id, *r.bbox, state]
+            if r.skip_category == NOTED or r.note_of is not None:
+                box.append("note")
+            out.append(box)
         return out
 
     # --- history ------------------------------------------------------------
@@ -755,7 +759,7 @@ class PageDoc:
         self.order = wanted + rest
         return self.order
 
-    def link(self, ids, reason: str) -> int:
+    def link(self, ids, reason: str, lettering_change: str = "") -> int:
         regions = [self._plain(self.get(i), "link") for i in ids]
         if len({r.id for r in regions}) < 2:
             raise RegionError("link_regions needs at least two different ids")
@@ -764,6 +768,7 @@ class PageDoc:
         self._next_link += 1
         for region in regions:
             region.link_group = group
+            region.lettering_change = lettering_change.strip()
             if reason:
                 region.reasons.append(reason)
         return group
@@ -1001,6 +1006,9 @@ class PageDoc:
         so they show up in the editor instead of silently disappearing."""
         from .fonts import as_rendered, replacements_done
 
+        from .lettering import column_sizes
+
+        sizes = column_sizes(self.active_regions())
         done = replacements_done(self.page_data)  # the render takes ``translation`` as it is
         out = []
         for region in self.active_regions():
@@ -1022,6 +1030,9 @@ class PageDoc:
                 out.append(page_lines_to_saved(data))
                 continue
             data = copy.deepcopy(region.data)
+            data.pop("agent_column_size", None)
+            if region.id in sizes:
+                data["agent_column_size"] = data["font_size"] = sizes[region.id]
             source = region.source_text if region.source_text else region.ocr_local
             data["text"] = source
             data["texts"] = [source]
@@ -1268,7 +1279,7 @@ class PageDoc:
                     "skipped": r.skipped,
                     "skip_category": r.skip_category,
                     "merged_into": r.merged_into,
-                    "link_group": r.link_group,
+                    "link_group": r.link_group, "lettering_change": r.lettering_change,
                     "reasons": r.reasons,
                     "font": r.font,
                     "style": r.style,

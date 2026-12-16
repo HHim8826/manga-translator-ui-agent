@@ -29,6 +29,7 @@ import statistics
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Dict, List, Optional
 
+import cv2
 import numpy as np
 
 from .checks import WEIGHTS, Issue
@@ -66,6 +67,30 @@ class Drawn:
     """Slant of the source lines, degrees; None when they could not be measured."""
     angle: float = 0.0
     """The angle the region is drawn at (its JSON ``angle``)."""
+    source_weight: Optional[float] = None
+    drawn_weight: Optional[float] = None
+
+
+def stroke_weight(image, snap, size):
+    """Upper stroke radius / glyph size, inside detected text only.
+
+    The erasure patch includes the halo, so intersect with actual dark pixels.
+    Skip small, pale and crowded/uncertain samples. This is a review hint only.
+    """
+    if not size or size < 28 or snap is None or not hasattr(snap, "erase"):
+        return None
+    x, y = snap.erase_origin
+    h, w = snap.erase.shape
+    patch = image[y:y + h, x:x + w]
+    if patch.shape[:2] != (h, w) or not patch.size:
+        return None
+    gray = cv2.cvtColor(patch, cv2.COLOR_RGB2GRAY) if patch.ndim == 3 else patch
+    ink = ((snap.erase > 0) & (gray < 100)).astype(np.uint8)
+    if ink.sum() < max(80, size * size * .2) or ink.mean() > .5:
+        return None
+    distance = cv2.distanceTransform(np.pad(ink, 1), cv2.DIST_L2, 5)
+    radius = float(np.percentile(distance[distance > 0], 90))
+    return radius / size
 
 
 def measured_size(snap, lines: int, direction: str, extent: Optional[float] = None) -> Optional[float]:
@@ -138,15 +163,15 @@ class RenderCheck:
     def __init__(self, backend):
         self.backend = backend
         self._source: Dict[tuple, tuple] = {}
-        """(image, box, direction, lines, extent) -> source (size, slant): the strokes do not change
+        """(image, box, direction, lines, extent) -> source (size, slant, weight): the strokes do not change
         during a run."""
-        self._drawn: Dict[tuple, Optional[float]] = {}
-        """(image, page settings, the region as the JSON has it) -> drawn size: a region the agent did not change since
+        self._drawn: Dict[tuple, tuple] = {}
+        """(image, page settings, the region as the JSON has it) -> drawn size and weight: a region the agent did not change since
         the last check is not rendered again (each one is rendered alone on a page-sized canvas: 16
         regions took 350 ms, and a page is checked at each mark_page_done)."""
 
     def source(self, image: np.ndarray, image_path: str, region: "Region") -> tuple:
-        """(size px, slant degrees) of the source strokes, each None when not measured."""
+        """(size px, slant degrees, weight) of the source strokes, each None when not measured."""
         direction = "v" if region.direction.startswith("v") else "h"
         lines, extent = lines_across(region.polygons, direction)
         box = _box(region)
@@ -154,7 +179,8 @@ class RenderCheck:
         if key not in self._source:
             snap = snap_text(image, box, direction, grow=False)
             size = measured_size(snap, lines, direction, extent)
-            self._source[key] = (size, float(snap.angle) if size is not None else None)
+            self._source[key] = (size, float(snap.angle) if size is not None else None,
+                                 stroke_weight(image, snap, size))
         return self._source[key]
 
     async def measure(self, doc: "PageDoc") -> Dict[int, Drawn]:
@@ -178,7 +204,7 @@ class RenderCheck:
             saved = page["regions"][index] if index < len(page.get("regions") or []) else region.data
             key = (doc.image_path, page_key, json.dumps(saved, sort_keys=True, default=_plain))
             if key in self._drawn:
-                drawn = self._drawn[key]
+                drawn, weight = self._drawn[key]
             else:
                 drawn_image = await self.backend.render_alone(doc.image_path, block)
                 if drawn_image is None:
@@ -191,11 +217,13 @@ class RenderCheck:
                 drawn = measured_size(snap, _lines(region.translation), direction)
                 if len(self._drawn) >= DRAWN_KEPT:
                     self._drawn.pop(next(iter(self._drawn)))
-                self._drawn[key] = drawn
+                weight = stroke_weight(drawn_image, snap, drawn)
+                self._drawn[key] = (drawn, weight)
             if drawn is None:
                 continue
-            size, slant = self.source(image, doc.image_path, region)
-            out[rid] = Drawn(drawn=drawn, source=size, source_angle=slant, angle=_angle(region))
+            size, slant, source_weight = self.source(image, doc.image_path, region)
+            out[rid] = Drawn(drawn=drawn, source=size, source_angle=slant, angle=_angle(region),
+                             source_weight=source_weight, drawn_weight=weight)
         return out
 
     async def issues(self, doc: "PageDoc") -> List[Issue]:
@@ -255,4 +283,13 @@ def size_issues(doc: "PageDoc", sizes: Dict[int, Drawn]) -> List[Issue]:
         if abs(size.source_angle) >= TURNED and min(off, 180 - off) >= TURNED:
             issues.append(Issue("drawn_turned", rid, {"source": int(round(size.source_angle)),
                                                       "drawn": int(round(size.angle))}, WEIGHTS["drawn_turned"]))
+    listed = {issue.region for issue in issues}
+    for rid, size in sizes.items():
+        region = doc.regions[rid]
+        if rid in listed or region.category != "dialogue" or not region.style or region.user_font:
+            continue
+        if (size.source_weight and size.drawn_weight and .065 <= size.source_weight <= .14
+                and size.drawn_weight < .7 * size.source_weight
+                and re.search(r"[一-鿿]", region.translation or "")):
+            issues.append(Issue("drawn_light", rid, {}, WEIGHTS["drawn_light"]))
     return sorted(issues, key=lambda i: i.region or 0)

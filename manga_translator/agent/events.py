@@ -5,7 +5,7 @@ of one workflow run share the batch id), ``page_start``, ``tool_call``, ``tool_r
 ``usage``, ``compact``, ``recall``, ``error``, ``page_done``, ``run_end`` (``reason``: empty, or
 ``stopped``/``failed`` when the run ended early), ``inpaint_start``/``inpaint_done``,
 ``proofread_start``/``proofread_done``, ``fonts``, ``font_styles``, ``work_glossary`` (new terms
-saved to the work's prompt file), ``render_start``/``render_done`` (the image paths and region boxes
+saved to the work's prompt file), ``visual_start``/``visual_page``/``visual_done``, ``render_start``/``render_done`` (the image paths and region boxes
 the preview uses: "即時預覽") and ``stopped`` (the user stopped the run; ``stage`` is ``agent`` or
 ``render``).
 Listeners (the Agents page) are called on the agent's thread and must not block.
@@ -148,6 +148,10 @@ def _replayable(event: dict) -> bool:
     if kind == "page_start" and (event.get("index", 0) is None or not counts(event, ("index",))):
         return False
     if kind == "run_end" and not counts(event.get("totals") or {}, ("requests", "recall_requests")):
+        return False
+    if kind in ("visual_start", "visual_done") and not counts(event, ("pages", "checked")):
+        return False
+    if kind == "visual_page" and event.get("error") is not None and not isinstance(event["error"], str):
         return False
     if kind in ("render_start", "run_end") and not counts(event, ("pages",)):
         return False

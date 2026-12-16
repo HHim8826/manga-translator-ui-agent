@@ -174,6 +174,8 @@ class AgentsPage(QWidget):
         """``done`` and ``pages`` of the translators' run_end, added over the chapters; the status is
         built from it and the totals."""
         self._finished_runs: Dict[str, dict] = {}
+        self._visual_counts = {}
+        self._partial_runs = set()
         self._requests = 0
         self._attempts = {}
         self._pending_steps = {}
@@ -586,11 +588,11 @@ class AgentsPage(QWidget):
         self._consume(event)
         if kind in ("run_start", "page_start", "page_done", "proofread_done", "inpaint_done",
                     "flag", "run_end", "render_done", "stopped", "error", "inpaint_start",
-                    "proofread_start", "pending_steps", "render_start"):
+                    "proofread_start", "pending_steps", "render_start", "visual_start", "visual_page", "visual_done"):
             self._milestones.append({k: event[k] for k in
                                      ("type", "ts", "run", "chapter", "pages", "page", "flags", "result",
                                       "stems", "status", "missing", "reason", "done", "total", "redo", "revise",
-                                      "finished", "pending", "steps", "skipped")
+                                      "finished", "pending", "steps", "skipped", "missing_pages", "checked")
                                      if k in event})
         if kind in ("proofread_done", "page_done", "render_done", "render_start", "run_end", "run_start", "pending_steps",
                     "api_attempt", "stopped", "error") and not self._replaying:
@@ -674,7 +676,7 @@ class AgentsPage(QWidget):
                     self._set_page(page, state="working")
                 info = self._pages[page]
                 info["flags"] = info.get("flags", 0) + 1
-                if _agent(event) == "proofread":  # saved with the page when the proofreading ends
+                if _agent(event) == "proofread" and event.get("stage") != "visual":  # saved with the page when the proofreading ends
                     info["proof_unsaved"] = info.get("proof_unsaved", 0) + 1
                 self._update_item(page)
         elif kind == "usage":
@@ -841,6 +843,25 @@ class AgentsPage(QWidget):
                 self.status_label.setText(text)
             elif self._finished is not None:
                 self.status_label.setText(self._finished_status())
+        elif kind == "visual_start":
+            self._visual_counts[run] = (0, int(event.get("pages") or 0))
+            self.status_label.setText(self._t("Agents Visual Progress", checked=0, total=event.get("pages", 0)))
+        elif kind == "visual_page":
+            status = event.get("status")
+            checked = status in ("checked", "flagged")
+            if page in self._pages:
+                self._pages[page]["visual"] = "Agents Compared" if checked else "Agents Not Compared"
+                self._update_item(page)
+            count, total = self._visual_counts.get(run, (0, 0))
+            count += int(checked)
+            self._visual_counts[run] = (count, total)
+            label = self._t("Agents Compared" if checked else "Agents Not Compared")
+            self._add_row(event, self._t("Agents Proofread"), label, event.get("error", ""),
+                          problem=not checked or status == "flagged")
+            self.status_label.setText(self._t("Agents Visual Progress", checked=count, total=total))
+        elif kind == "visual_done":
+            self._visual_counts[run] = (int(event.get("checked") or 0), int(event.get("pages") or 0))
+            self.status_label.setText(self._finished_status())
         elif kind == "render_done":
             if page in self._pages:
                 saved = event.get("result", "saved") == "saved"
@@ -927,6 +948,10 @@ class AgentsPage(QWidget):
                 # (counted twice before: 5 requests showed as 10) (review 2026-11-28 B19)
                 self._requests += int(totals.get("requests") or 0) + int(totals.get("recall_requests") or 0)
             # ``total``: every page of the run, also the ones a stopped run never reached
+            missing = event.get("missing_pages")
+            if isinstance(missing, dict) and missing:
+                self._partial_runs.add(run)
+                self._add_row(event, self._t("Agents Partial"), ", ".join(map(str, missing)), "", problem=True)
             self._finished_runs[run] = {"done": int(event.get("done") or 0),
                                         "pages": int(event.get("total", event.get("pages", 0)) or 0)}
             self._finished = {key: sum(r[key] for r in self._finished_runs.values()) for key in ("done", "pages")}
@@ -962,6 +987,11 @@ class AgentsPage(QWidget):
             pages = len(self._order)
         key = "Agents Stopped Status" if self._stopped else "Agents Finished"
         text = self._t(key, done=done, pages=pages, flagged=flagged, requests=len(self._attempts) or self._requests)
+        if self._partial_runs and not self._stopped:
+            text = self._t("Agents Partial") + f" · {done}/{pages} · " + self._t("Agents Flag Count", count=flagged)
+        if self._visual_counts:
+            checked = sum(n for n, _ in self._visual_counts.values())
+            text += " · " + self._t("Agents Visual Progress", checked=checked, total=pages)
         if self._failed:
             text += self._t("Agents Finished Failed")
         if self._unrendered:
@@ -1099,6 +1129,8 @@ class AgentsPage(QWidget):
         self._chapters = {}
         self._prefix = {}
         self._finished_runs = {}
+        self._visual_counts.clear()
+        self._partial_runs.clear()
         self._finished = None
         self._requests = 0
         self._attempts = {}
@@ -1368,6 +1400,8 @@ class AgentsPage(QWidget):
         if self._steps(info):
             text += " · " + self._t("Agents Pending")
         text += " · " + state
+        if info.get("visual"):
+            text += " · " + self._t(info["visual"])
         if info.get("confidence") is not None:
             text += " · " + self._t("Agents Page Confidence", percent=round(info["confidence"] * 100))
         if info.get("flags") and not compact:

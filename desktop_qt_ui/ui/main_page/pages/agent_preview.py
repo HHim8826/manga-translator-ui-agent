@@ -55,6 +55,11 @@ def box_label(state: str, rid) -> str:
     return f"{BOX_MARKS.get(state, BOX_MARKS['pending'])}{rid}"
 
 
+def _box_text(box, state, rid):
+    label = box_label(state, rid)
+    return label + "↗" if len(box) > 6 and box[6] == "note" else label
+
+
 def box_pen(state: str) -> QPen:
     style, width = BOX_LINES.get(state, BOX_LINES["pending"])
     pen = QPen(BOX_COLORS.get(state, BOX_COLORS["pending"]), width)
@@ -277,7 +282,7 @@ class PreviewCanvas(QWidget):
             painter.setPen(box_pen(state))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(area)
-            self._paint_label(painter, area, box_label(state, rid), color)
+            self._paint_label(painter, area, _box_text(box, state, rid), color)
         if self.highlight is not None:
             for box in self.boxes:
                 if box[0] == self.highlight:
@@ -290,7 +295,7 @@ class PreviewCanvas(QWidget):
                     painter.setPen(QPen(HIGHLIGHT, 3))
                     painter.setBrush(QBrush(fill))
                     painter.drawRect(area)
-                    self._paint_label(painter, area, box_label(state, rid), HIGHLIGHT)
+                    self._paint_label(painter, area, _box_text(box, state, rid), HIGHLIGHT)
 
     @staticmethod
     def _paint_label(painter: QPainter, area: QRectF, text: str, color: QColor) -> None:
@@ -574,6 +579,9 @@ class PagePreview(QWidget):
         self._set_title(f"{self._t('Agents Preview')} · {self.label_for(page)}")
         info = self.pages.get(page, {})
         path = self.stage_path(page, stage)
+        if stage == COMPARE:
+            right = "Agents Preview Result" if info.get("output") else "Agents Preview Inpainted"
+            self._set_title(f"{self._t('Agents Preview Original')} ↔ {self._t(right)} · {self.label_for(page)}")
         loaded = self.images.get(path)
         self.path_label.setText(os.path.basename(path) if path else "")
         self.path_label.setToolTip(path or "")

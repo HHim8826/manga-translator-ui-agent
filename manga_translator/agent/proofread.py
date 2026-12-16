@@ -38,6 +38,7 @@ Check each region for:
 
 Under each page you also get the text the translator skipped on purpose (sound effects drawn on the art, invented script, logos: kept as drawn) and what is already on the human review list, with the reason. Do not flag those again, not in other words and not for the whole page: the human already has them. Flag only problems that are not on the list yet.
 
+The source picture is not the result. Never assume punctuation or text survived erasure because it is visible there. Preserve pauses and questions. Flag damaged art, misplaced notes, unjustified font switches or a need to change placement as layout issues. Check linked groups as one sentence, including split columns, and keep purposeful contrast.
 Change only what is wrong or clearly better, and keep the translator's choices and style otherwise: do not rewrite lines that are fine. [BR] in a translation is a line break the renderer follows: keep the breaks when you revise a line, at natural boundaries of the new text. Go through the chapter in page order, at most {per_round} pages at a time: view those pages with view_page when you need the picture (who is speaking, what is shown), then send the revise_text calls for them together with the view_page calls of the next pages. Never keep the revisions of the whole chapter for one response: a reply that long is cut off by the connection and lost. Use flag_for_review for what you cannot settle, and end with finish_proofread. Write every reason and note in {reason_lang}; a human reads them.{extra}"""
 PAGES_PER_ROUND = 2
 """Pages the proofreader views (and revises) per response. All revisions in one response took 63-125 s on
@@ -105,6 +106,7 @@ class ProofPage:
         # is read again from disk to write a translation, so these copies are never saved
         self.regions = {i: Region(id=i, data=saved_lines_to_page(dict(r))) for i, r in enumerate(regions, start=1)}
         self.categories: Dict[int, str] = {}
+        self.lettering = {}
         """From the agent's sidecar, matched by box center."""
         self.locked: set = set()
         """Regions the user changed in the editor (a chapter checked again): not revised."""
@@ -128,6 +130,8 @@ class ProofPage:
         rid_at = Centers((region.center, rid) for rid, region in self.regions.items())
         for rid, region in self.regions.items():
             entry = by_center.get(region.center)
+            if entry:
+                self.lettering[rid] = entry
             if entry and entry.get("category"):
                 self.categories[rid] = str(entry["category"])
             if entry and entry.get("locked") and not entry.get("skipped"):
@@ -192,8 +196,17 @@ class ProofPage:
                 count = f", {region.line_count} line(s), ~{room} chars per line, ~{rows} lines fit"
             locked = ", LOCKED: the user's own text, do not revise" if rid in self.locked else ""
             note = ", a note beside the original, which stays drawn" if rid in self.notes else ""
+            e = self.lettering.get(rid) or {}
+            face = region.data.get("font_family") or e.get("font") or "default"
+            style = e.get("style") or ""
+            group = e.get("link_group")
+            kind = f"{style} {face} {region.font_size}".strip()
+            if group is not None:
+                kind += f", sentence {group}"
+                if e.get("lettering_change"):
+                    kind += f" ({e['lettering_change']})"
             lines.append(f"#{rid} [{category + ', ' if category else ''}~{checks._capacity(region)} chars{count}"
-                         f"{locked}{note}] 「{_one_line(self.source(region))}」 → 「{with_breaks(translation)}」")
+                         f"{locked}{note}] [{kind}] 「{_one_line(self.source(region))}」 → 「{with_breaks(translation)}」")
         return lines
 
     def write(self, rid: int, translation: str) -> None:
@@ -301,6 +314,10 @@ def _execute(s: ProofSession, name: str, args: Dict[str, Any]):
             note = checks.agent_text(checks.Issue("line_overflow", region.id, over, 0.0))
             raise ProofError(f"{page.stem} {note.replace(' (set_line_breaks)', '')} Send it again.")
         old = page.translation(region)
+        from .lettering import lost_marks
+        if lost_marks(page.source(region), old, new):
+            raise ProofError("Keep the source pause or question in the translation. The original image "
+                             "cannot establish that the marks survived erasure.")
         # the same text (as shown, or as written before the render's vertical punctuation); a fix of
         # punctuation, case or spacing is a change (normalize folded ? into ？ and Hello into hello)
         # (review 2026-11-28 B13)

@@ -71,7 +71,7 @@ class LocalOCR:
         return {"engine": self.engine, "contrast": contrast, "lines": readings}
 
 
-async def render_preview(s: AgentSession, region: Region) -> tuple:
+async def render_preview(s: AgentSession, region: Region, font=None) -> tuple:
     """Use the layout check's renderer with only the selected, unsaved region."""
     if region.skipped or not region.translation:
         raise RegionError("preview_render needs a translated, unskipped region. Use set_text first.")
@@ -81,6 +81,13 @@ async def render_preview(s: AgentSession, region: Region) -> tuple:
     if region.id not in ids or len(ids) != len(saved):
         raise RegionError("Cannot match the region to the draft layout.")
     page = {**doc.page_data, "regions": [saved[ids.index(region.id)]]}
+    if font is not None:
+        candidate = dict(page["regions"][0])
+        candidate.pop("translation_rich", None)
+        candidate.pop("font_family", None)
+        if font:
+            candidate["font_family"] = font
+        page["regions"] = [candidate]
     loaded = await s.render_backend.load_page(doc.image_path, page)
     if loaded is None or len(loaded[0]) != 1:
         raise RegionError("Could not load the draft for preview. Use measure_bubble.")

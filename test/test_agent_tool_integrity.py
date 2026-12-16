@@ -258,17 +258,19 @@ def test_real_workflow_has_matching_boundaries(tmp_path):
     from manga_translator.agent import events, workflow
     from manga_translator.agent.store import AgentStore
     from manga_translator.agent.usage import workflow_issues
-    from test_agent_core import FakeTranslator, ScriptedClient, _finish_page
+    from test_agent_visual_proof import Exports, Inspect
     from test_agent_redo import Cfg, _chapter
     from test_agent_inpaint import FakeBackend
-    folder, paths = _chapter(tmp_path, 1)
+    folder, paths = _chapter(tmp_path, 2)
     asyncio.run(workflow.run_agent_workflow(
-        FakeTranslator(tmp_path), [(p, Cfg) for p in paths], {}, client=ScriptedClient(_finish_page()),
+        Exports(tmp_path), [(p, Cfg) for p in paths], {}, client=Inspect(folder),
         log=lambda m: None, inpaint_backend=FakeBackend(),
         agent_settings={"proofread": True, "choose_fonts": False, "fix_missing_glyphs": False}))
     store = AgentStore(str(folder / "manga_translator_work"))
     rows = events.read_events(store.latest_run_log())
     assert not workflow_issues(rows)
+    assert [e["checked"] for e in rows if e["type"] == "visual_done"] == [2]
+    assert workflow_issues([e for e in rows if not e["type"].startswith("visual_")])["unfinished_review"]
     invalid = []
     assert events.read_replay(store.latest_run_log(), invalid) == rows and not invalid
 
