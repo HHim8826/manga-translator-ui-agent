@@ -468,7 +468,7 @@ def split_region(s: AgentSession, a: Dict[str, Any]) -> ToolResult:
                           "lines of the new region, or around the strokes of a part inside a line")
     region = s.doc._plain(s.doc.get(a["id"]), "split")
     inside = s.doc.lines_in(region.id, box)
-    if 0 < len(inside) < region.line_count:  # whole lines move
+    if 0 < len(inside) < len(region.polygons):  # whole lines move
         new = s.doc.split(region.id, box, a.get("reason", ""))
         old = s.doc.get(region.id)
         return ToolResult(

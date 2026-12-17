@@ -1332,6 +1332,75 @@ def _binary_search_font_for_bubble_mask(
     return best_font, best_dst_points
 
 
+def _balance_agent_dialogue(regions, bubble_mask, config):
+    """Plan small visual corrections, leaving the source/erasure coordinates untouched."""
+    render = config.render
+    align = getattr(render, "alignment", "auto")
+    if (bubble_mask is None or not render.center_text_in_bubble
+            or not any(getattr(r, "agent_dialogue", False) for r in regions)
+            or getattr(align, "value", align) not in ("auto", "center")):
+        return {}
+    mask = np.asarray(bubble_mask)
+    if mask.ndim != 2 or not np.any(mask):
+        return {}
+    _, labels, stats, centers = cv2.connectedComponentsWithStats((mask > 0).astype(np.uint8))
+    groups = {}
+    for i, r in enumerate(regions):
+        x, y = map(round, r.center)
+        if 0 <= x < mask.shape[1] and 0 <= y < mask.shape[0] and labels[y, x]:
+            groups.setdefault(labels[y, x], []).append(i)
+
+    offsets = {}
+    for label, indices in groups.items():
+        group = [regions[i] for i in indices]
+        if not all(getattr(r, "agent_dialogue", False) and not r.angle
+                   and not getattr(r, "agent_column_size", None)
+                   and not _resolve_region_render_horizontal(r) for r in group):
+            continue
+        # In vertical text "left" pins short columns to the TOP of the longest.
+        for r in group:
+            r._alignment = "center"
+        if len(group) == 1:
+            # Only nudge an isolated speech block. Never move two lobes together,
+            # or chase a distant centroid in a cropped or obstructed balloon.
+            r = group[0]
+            delta = centers[label] - r.center
+            if np.linalg.norm(delta) <= .85 * r.font_size and stats[label, 4] >= 4 * r.font_size ** 2:
+                offsets[indices[0]] = (labels, label, np.rint(delta))
+            continue
+        # Preserve intentional emphasis. Limit only large discrepancies between
+        # similarly lettered passages and only by shrinking the larger type.
+        if any(getattr(r, "translation_rich", None) for r in group) or len({r.font_family for r in group}) != 1:
+            continue
+        widths = [float(np.median(np.ptp(np.asarray(r.lines)[:, :, 0], axis=1))) for r in group]
+        sizes = [r.font_size for r in group]
+        if (min(widths) < 10 or max(widths) > 1.35 * min(widths)
+                or min(sizes) < 10 or not 1.12 * min(sizes) < max(sizes) <= 1.55 * min(sizes)):
+            continue
+        cap = max(round(min(sizes) * 1.06), round(max(sizes) * .75))
+        for r in group:
+            r.font_size = min(r.font_size, cap)
+    return offsets
+
+
+def _center_agent_boxes(points, offsets):
+    """Translate the final display box only when the whole new box stays in its bubble."""
+    for i, (labels, label, delta) in offsets.items():
+        if points[i] is None or not delta.any():
+            continue
+        shifted = points[i] + delta.astype(points[i].dtype)
+        x, y, w, h = cv2.boundingRect(np.asarray(shifted, dtype=np.float32).reshape(-1, 2))
+        if (x < 1 or y < 1 or x + w >= labels.shape[1] or y + h >= labels.shape[0]
+                or not (labels[y-1:y+h+1, x-1:x+w+1] == label).all()):
+            continue
+        if any(j != i and other is not None and cv2.rotatedRectangleIntersection(
+                ((x + w / 2, y + h / 2), (float(w), float(h)), 0.),
+                cv2.minAreaRect(np.asarray(other, dtype=np.float32).reshape(-1, 2)))[0]
+               for j, other in enumerate(points)):
+            continue
+        points[i] = shifted
+
+
 def _finalize_region_font_sizes(
     text_regions: List[TextBlock],
     dst_points_list: list,
@@ -1402,6 +1471,7 @@ def resize_regions_to_font_size(
         skip_text_replacements=skip_text_replacements,
         bubble_mask=bubble_mask,
     )
+    offsets = {} if skip_font_scaling else _balance_agent_dialogue(text_regions, bubble_mask, config)
     _finalize_region_font_sizes(
         text_regions,
         dst_points_list,
@@ -1410,6 +1480,7 @@ def resize_regions_to_font_size(
         skip_font_scaling=skip_font_scaling,
         debug_img=debug_img,
     )
+    _center_agent_boxes(dst_points_list, offsets)
     if return_debug_img and debug_img is not None:
         return dst_points_list, debug_img
     return dst_points_list
@@ -2539,6 +2610,7 @@ async def dispatch(
         skip_text_replacements=skip_text_replacements,
         bubble_mask=bubble_mask,
     )
+    offsets = {} if skip_font_scaling else _balance_agent_dialogue(text_regions, bubble_mask, config)
     sync_translation_raw_from_layout(
         text_regions,
         config,
@@ -2555,6 +2627,7 @@ async def dispatch(
         skip_font_scaling=skip_font_scaling,
         debug_img=debug_img,
     )
+    _center_agent_boxes(dst_points_list, offsets)
     for region in text_regions:
         if hasattr(region, '_rich_text_rules_applied'):
             delattr(region, '_rich_text_rules_applied')

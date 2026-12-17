@@ -130,6 +130,7 @@ class TextBlock(object):
         self.language = language
         self.font_size = round(font_size)
         # One render only. The editor receives the final font_size, never an Agent lock.
+        self.agent_dialogue = kwargs.get("agent_dialogue") is True
         hint = kwargs.get("agent_column_size")
         self.agent_column_size = hint if type(hint) is int and 10 <= hint <= 512 else None
         self.angle = angle

@@ -181,7 +181,9 @@ After completion:
 
 ### Compare originals with the current exports
 
-Enable **Proofreading** to check the chapter text first. After saving, the agent sends the original and current export together to your configured API, up to two page pairs per call. Text and visual checks share the chapter’s `proofread_steps` limit. **Image input can increase API usage and costs.** Proofreading defaults to off. Retry output only makes no API requests.
+Enable **Proofreading** to check the chapter text first. After saving, the agent sends the original and current export together to your configured API, typically two page pairs per call, up to three if steps are scarce. Failed exports are listed separately. When steps remain, omitted pages get one more check. Text and visual checks share the chapter’s `proofread_steps` limit. **Image input can increase API usage and costs.** Proofreading defaults to off. Retry output only makes no API requests.
+
+With bubble centering enabled, short vertical dialogue columns are centered alongside longer ones. An isolated block may move a short distance inside the detected balloon. The renderer limits size differences between similar passages in the same balloon and respects manual editor layout. Narrow reading marks remain in the removal mask and are excluded from body line counts. If a recovered region lacks a mask, the renderer fills its integer outline. On a load failure the existing export is preserved and the page is marked failed.
 
 - A compared export may still have findings. Open the review list for details. The visual pass leaves the saved artwork unchanged.
 - Missing files, edits during inspection, missing model responses and exhausted budgets leave pages unchecked. The timeline lists the affected pages. Partial completion indicates unfinished translation.

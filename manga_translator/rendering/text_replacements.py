@@ -229,8 +229,8 @@ vertical:
   - pattern: "]"
     replace: "］"
   - pattern: "……"
-    replace: "︙"
-    comment: "六点变三点省略号"
+    replace: "︙︙"
+    comment: "竖排保留六点停顿"
   - pattern: "…"
     replace: "︙"
   - pattern: "⋯"
@@ -353,6 +353,12 @@ def _load_and_parse(file_path: str) -> dict:
         for rule in rules:
             if not isinstance(rule, dict):
                 continue
+            # Legacy installs have a generated YAML. Upgrade exactly the old
+            # built-in rule in memory, leaving custom rules and the file alone.
+            if (group_name == "vertical" and rule.get("pattern") == "……"
+                    and rule.get("replace") == "︙" and rule.get("comment") == "六点变三点省略号"
+                    and not rule.get("regex")):
+                rule = dict(rule, replace="︙︙")
             compiled = _compile_rule(rule)
             if compiled:
                 result[group_name].append(compiled)

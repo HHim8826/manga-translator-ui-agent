@@ -152,7 +152,7 @@ def _page_key(page: dict) -> str:
 def _box(region: "Region") -> tuple:
     """The detected lines' own box, not ``Region.bbox`` rounded outwards: a pixel more takes in a
     stroke beside it, and a slanted label is measured as two upright lines (ch42 p1 #14)."""
-    points = np.concatenate(region.polygons) if region.polygons else np.zeros((1, 2))
+    points = np.concatenate(region.body_polygons) if region.polygons else np.zeros((1, 2))
     return (float(points[:, 0].min()), float(points[:, 1].min()), float(points[:, 0].max()),
             float(points[:, 1].max()))
 
@@ -173,7 +173,7 @@ class RenderCheck:
     def source(self, image: np.ndarray, image_path: str, region: "Region") -> tuple:
         """(size px, slant degrees, weight) of the source strokes, each None when not measured."""
         direction = "v" if region.direction.startswith("v") else "h"
-        lines, extent = lines_across(region.polygons, direction)
+        lines, extent = lines_across(region.body_polygons, direction)
         box = _box(region)
         key = (image_path, box, direction, lines, round(extent))
         if key not in self._source:

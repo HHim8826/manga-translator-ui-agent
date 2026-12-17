@@ -47,7 +47,7 @@ ended the ch34 check's proofreading after four tries of the same request. Three 
 006: 48 regions) still took 110 s, so two."""
 PROOF_BREAKS = """
 
-Line breaks: the user's render setting breaks lines only at [BR] (AI line breaks). The listing gives each region's number of source lines. A revised translation of a source with two or more lines needs at least one [BR], about one line per source line where natural boundaries allow it; a one-line source gets none. Never break inside a word or name, and never write a newline instead of [BR]. The renderer does not shrink the text, so every line has to fit: the listing says about how many characters fit per line and how many lines fit, and that comes before the number of source lines. A translation whose lines run out of its box is a fault to fix."""
+Line breaks: the user's render setting breaks lines only at [BR] (AI line breaks). The listing gives each region's number of source lines. A revised translation of a source with two or more lines needs at least one [BR], about one line per source line where natural boundaries allow it; a one-line source gets none. Never break inside a word or name, and never write a newline instead of [BR]. Count only main lines, never furigana. Do not split a tall single column to add a pause. Extra columns shrink the type. Keep each line within the box: the listing says about how many characters fit per line and how many lines fit, and that comes before the number of source lines. A translation whose lines run out of its box is a fault to fix."""
 
 
 def _obj(properties: Dict[str, Any], required: List[str]) -> Dict[str, Any]:
@@ -132,6 +132,7 @@ class ProofPage:
             entry = by_center.get(region.center)
             if entry:
                 self.lettering[rid] = entry
+                region.ruby = str(entry.get("ruby") or "")
             if entry and entry.get("category"):
                 self.categories[rid] = str(entry["category"])
             if entry and entry.get("locked") and not entry.get("skipped"):
@@ -305,6 +306,9 @@ def _execute(s: ProofSession, name: str, args: Dict[str, Any]):
             new = bracketed(new)
         if not reason:
             raise ProofError("reason is required")
+        if region.preserve_column(new) and BREAK not in with_breaks(page.translation(region)):
+            raise ProofError("Keep the single vertical column. The text fits without [BR] and splitting "
+                             "it would shrink the lettering. Only revise the wording if necessary.")
         if s.line_breaks and needs_break(region.line_count, new):
             raise ProofError(f"{page.stem} #{region.id}: the source has {region.line_count} lines, so the new "
                              f"translation needs [BR] line breaks at natural boundaries; without them it is "

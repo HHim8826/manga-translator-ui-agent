@@ -330,9 +330,37 @@ class Region:
         return [round((x1 + x2) / 2, 1), round((y1 + y2) / 2, 1)]
 
     @property
+    def body_polygons(self) -> List[np.ndarray]:
+        """Exclude confirmed narrow ruby beside a full line from layout, never from erasure."""
+        polys = self.polygons
+        if not self.ruby or len(polys) < 2 or abs(float(self.data.get("angle") or 0)) > 3:
+            return polys
+        vertical = self.direction.startswith("v")
+        if not vertical and not self.direction.startswith("h"):
+            return polys
+        # In reading coordinates the annotation is right of a column or above a row.
+        boxes = []
+        for poly in polys:
+            x, y = poly.min(axis=0)
+            u, v = poly.max(axis=0)
+            boxes.append((x, y, u, v) if vertical else (-v, x, -y, u))
+        def is_ruby(a, b, c, d):
+            return any(0 < c - a <= .48 * (u - x) and -.25 * (u - x) <= a - u <= .65 * (u - x)
+                       and min(d, v) - max(b, y) >= .8 * (d - b) and v - y >= 1.25 * (u - x)
+                       for x, y, u, v in boxes)
+        return [p for p, box in zip(polys, boxes) if not is_ruby(*box)] or polys
+
+    @property
     def line_count(self) -> int:
-        """Lines (columns for vertical text) of the source text; merged regions have the union."""
-        return len(self.data.get("lines") or [])
+        return len(self.body_polygons) if self.ruby else len(self.data.get("lines") or [])
+
+    def preserve_column(self, text: str) -> bool:
+        """A short translation fits the original tall, single-column display type."""
+        if not self.direction.startswith("v") or not break_count(text) or self.line_count != 1:
+            return False
+        left, top, right, bottom = self.bbox
+        width = max(1, right - left)
+        return bottom - top >= max(5, text_length(text)) * width
 
     @property
     def direction(self) -> str:
@@ -593,6 +621,9 @@ class PageDoc:
         region.source_text = (source_text or "").strip()
         region.translation = translation
         region.ruby = (ruby or "").strip()
+        joined = translation.replace(BREAK, "")
+        if region.ruby and region.preserve_column(translation) and not re.search(r"[a-zA-Z]", joined):
+            region.translation = joined
         region.category = category or region.category or "dialogue"
         region.confidence = confidence
         region.skipped = False
@@ -780,6 +811,8 @@ class PageDoc:
         text = with_breaks(text)
         if "".join(text.replace(BREAK, "").split()) != "".join(region.translation.replace(BREAK, "").split()):
             raise RegionError(f"#{region.id}: the text must be the current translation with line breaks only")
+        if region.ruby and region.preserve_column(text):
+            raise RegionError("Keep one vertical column. The narrow reading annotation is not another line.")
         self._checkpoint(f"line_breaks #{region.id}")
         self._agents(region)
         region.translation = text
@@ -1031,6 +1064,12 @@ class PageDoc:
                 continue
             data = copy.deepcopy(region.data)
             data.pop("agent_column_size", None)
+            data.pop("agent_dialogue", None)
+            if (region.category == "dialogue" and not region.locked and not region.user_edited
+                    and not region.user_font and not region.lettering_change and region.note_of is None
+                    and not data.get("has_custom_white_frame") and region.direction.startswith("v")
+                    and not data.get("angle") and data.get("alignment") in (None, "", "auto", "center", "left")):
+                data["agent_dialogue"] = True
             if region.id in sizes:
                 data["agent_column_size"] = data["font_size"] = sizes[region.id]
             source = region.source_text if region.source_text else region.ocr_local

@@ -313,6 +313,26 @@ def _parse_skip_font_scaling_flag(value, default: bool = True) -> bool:
         return default
     return bool(value)
 
+def _mask_from_regions(shape, regions):
+    """Rasterize detection-free LOAD_TEXT regions. Keep layout geometry subpixel."""
+    height, width = shape[:2]
+    mask = np.zeros((height, width), dtype=np.uint8)
+    for region in regions:
+        for line in region.lines:
+            points = np.asarray(line, dtype=np.float64).reshape(-1, 2)
+            if len(points) < 3 or not np.isfinite(points).all():
+                raise ValueError("Invalid polygon for text mask")
+            points = np.clip(np.rint(points), (0, 0), (width - 1, height - 1))
+            contour = np.ascontiguousarray(points, dtype=np.int32)
+            if cv2.contourArea(contour) <= 0:
+                raise ValueError("Empty polygon for text mask")
+            # Separate fills form a union even where two detection lines overlap.
+            cv2.fillPoly(mask, [contour], 255)
+    if regions and not mask.any():
+        raise ValueError("No usable text polygons for mask")
+    return mask
+
+
 class MangaTranslator:
     verbose: bool
     ignore_errors: bool
@@ -3996,10 +4016,7 @@ class MangaTranslator:
                                         logger.warning(f"Load text mode: detection-based mask generation failed, fallback to region mask ({e})")
 
                                 if ctx.mask_raw is None and ctx.mask is None:
-                                    mask = np.zeros_like(ctx.img_rgb[:, :, 0])
-                                    polygons = [p.reshape((-1, 1, 2)) for r in ctx.text_regions for p in r.lines]
-                                    cv2.fillPoly(mask, polygons, 255)
-                                    ctx.mask_raw = mask
+                                    ctx.mask_raw = _mask_from_regions(ctx.img_rgb.shape, ctx.text_regions)
                             
                             # load_text 模式下：无论是否超分，都强制对齐 mask 到当前图像尺寸，
                             # 避免 ONNX inpainting 因 image/mask 维度不一致而报错。
@@ -4272,7 +4289,8 @@ class MangaTranslator:
                     
                     # load_text模式下已经完成了所有处理（包括渲染），直接保存并返回
                     for ctx, config in preprocessed_contexts:
-                        if save_info and ctx.result:
+                        # A fallback copy is for the caller, never overwrite an export with it.
+                        if save_info and ctx.result and not getattr(ctx, "translation_error", None):
                             try:
                                 # 使用统一的保存和清理方法（包含PSD导出）
                                 self._save_and_cleanup_context(ctx, save_info, config, "LOAD_TEXT")

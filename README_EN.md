@@ -23,7 +23,7 @@ also merges a few upstream pull requests that aren't merged upstream yet, and fi
 
 ## Visual review and lettering · 2026-12-16
 
-With [chapter proofreading](doc/en/USAGE.md#ai-agent-recovery-and-review) enabled, the agent checks the chapter text first. The configured API then receives originals paired with this run’s exports, up to two pairs per call within the chapter limit. Image input can increase costs. The timeline distinguishes incomplete translation, unchecked exports and findings.
+With [chapter proofreading](doc/en/USAGE.md#ai-agent-recovery-and-review) enabled, the agent checks the chapter text first. The configured API then receives originals paired with this run’s exports, usually two pairs per call and up to three when steps are scarce. Missing reports get at most one retry within the chapter limit. [Vertical dialogue and export fixes](doc/HANDOFF_agents_2026-12-17.md) Image input can increase costs. The timeline distinguishes incomplete translation, unchecked exports and findings.
 
 Publisher promotions stay intact. Dialogue, thoughts and narration stay in place. The agent can preview candidate fonts, check linked lines and detect weak emphasis. The illustrations and cache measurements below predate these changes. This release was tested offline.
 

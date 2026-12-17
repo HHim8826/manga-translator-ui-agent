@@ -107,7 +107,7 @@ def test_a_check_turns_the_punctuation_an_earlier_check_left_plain(tmp_path):
     doc.save()
     _raw, after = _read(folder)
     assert [(r["translation"], r["translation_raw"]) for r in after["regions"]] == [
-        ("譯1︙", "譯1……"), ("我改的…", "我改的…"), ("譯4", "譯4")]
+        ("譯1︙︙", "譯1……"), ("我改的…", "我改的…"), ("譯4", "譯4")]
     # a page whose render still does them: as it was
     raw, page = _read(folder)
     page["skip_text_replacements"] = False
