@@ -1336,9 +1336,18 @@ def _balance_agent_dialogue(regions, bubble_mask, config):
     """Plan small visual corrections, leaving the source/erasure coordinates untouched."""
     render = config.render
     align = getattr(render, "alignment", "auto")
-    if (bubble_mask is None or not render.center_text_in_bubble
-            or not any(getattr(r, "agent_dialogue", False) for r in regions)
-            or getattr(align, "value", align) not in ("auto", "center")):
+    align = getattr(align, "value", align)
+    dialogue = [r for r in regions if getattr(r, "agent_dialogue", False)]
+    if not dialogue:
+        return {}
+    # Vertical "left" gives every column the same top origin. This is
+    # independent of the bubble mask and the position of the whole block.
+    if align == "auto":
+        for r in dialogue:
+            if (not r.angle and not _resolve_region_render_horizontal(r)
+                    and _has_explicit_line_breaks(plain_text_of(_region_render_value(r)))):
+                r._alignment = "left"
+    if bubble_mask is None or not render.center_text_in_bubble or align not in ("auto", "center"):
         return {}
     mask = np.asarray(bubble_mask)
     if mask.ndim != 2 or not np.any(mask):
@@ -1357,9 +1366,9 @@ def _balance_agent_dialogue(regions, bubble_mask, config):
                    and not getattr(r, "agent_column_size", None)
                    and not _resolve_region_render_horizontal(r) for r in group):
             continue
-        # In vertical text "left" pins short columns to the TOP of the longest.
-        for r in group:
-            r._alignment = "center"
+        if align == "center":  # explicit user preference
+            for r in group:
+                r._alignment = "center"
         if len(group) == 1:
             # Only nudge an isolated speech block. Never move two lobes together,
             # or chase a distant centroid in a cropped or obstructed balloon.

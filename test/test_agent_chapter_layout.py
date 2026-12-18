@@ -13,6 +13,8 @@ from manga_translator.agent.settings import AgentSettings
 from manga_translator.manga_translator import _mask_from_regions
 from manga_translator.rendering import _balance_agent_dialogue, _center_agent_boxes
 from manga_translator.rendering.text_replacements import apply_replacements, load_replacements
+from manga_translator.rendering.text_render._layout import _vertical_line_origin_y
+from manga_translator.utils.textblock import TextBlock
 from test_agent_core import _calls, make_page
 
 
@@ -70,26 +72,58 @@ def test_only_generated_ellipsis_rule_migrates(tmp_path):
         assert file.read_text(encoding="utf8") == rules
 
 
+@pytest.mark.parametrize("rich", [False, True])
+@pytest.mark.parametrize("bubble", [False, True])
+def test_uneven_vertical_columns_share_one_start_even_without_a_mask(rich, bubble):
+    cfg = SimpleNamespace(render=SimpleNamespace(center_text_in_bubble=True, alignment="auto"))
+    mask = np.full((200, 200), 255, np.uint8) if bubble else None
+    r = TextBlock(lines=[box(80, 20, 40, 160)], texts=["原文"], translation="古時候[BR]魔法戰士[BR]只憑自身力量",
+                  direction="v", alignment="center", agent_dialogue=True, font_size=20)
+    if rich:
+        r.ensure_translation_rich_from_legacy_breaks()
+    _balance_agent_dialogue([r], mask, cfg)
+    assert [_vertical_line_origin_y(40, r.alignment, 120, h) for h in (60, 80, 120)] == [40, 40, 40]
+    assert r.translation == "古時候[BR]魔法戰士[BR]只憑自身力量"
+
+
+@pytest.mark.parametrize("overrides", [
+    {"direction": "h"}, {"angle": -45}, {"agent_dialogue": False}, {"translation": "單欄"},
+])
+def test_auto_dialogue_alignment_leaves_other_layouts_alone(overrides):
+    cfg = SimpleNamespace(render=SimpleNamespace(center_text_in_bubble=True, alignment="auto"))
+    data = dict(lines=[box(80, 20, 40, 160)], texts=["原文"], translation="一[BR]二三",
+                direction="v", alignment="center", agent_dialogue=True, font_size=20)
+    r = TextBlock(**{**data, **overrides})
+    _balance_agent_dialogue([r], np.ones((200, 200), np.uint8), cfg)
+    assert r.alignment == "center"
+
+
 def test_agent_bubble_anchor_and_group_size_guards():
     cfg = SimpleNamespace(render=SimpleNamespace(center_text_in_bubble=True, alignment="auto"))
     mask = np.zeros((201, 201), np.uint8)
     mask[10:191, 10:191] = 255
     def dialogue(x, size):
         return SimpleNamespace(agent_dialogue=True, direction="v", center=(x, 100), angle=0, font_size=size,
-                               lines=[box(x-10, 50, 20, 100)], font_family="a", _alignment="left")
+                               lines=[box(x-10, 50, 20, 100)], font_family="a", _alignment="center",
+                               translation="這、這是[BR]什麼意思？")
     r = dialogue(120, 31)
     offsets = _balance_agent_dialogue([r], mask, cfg)
     points = [np.array([box(110, 50, 20, 100)], np.float32)]
     _center_agent_boxes(points, offsets)
     assert points[0].mean(axis=(0, 1)).tolist() == [100, 100] and r.center == (120, 100)
-    assert r._alignment == "center"
+    assert r._alignment == "left"  # top-aligned columns in a centered box
     a, b = dialogue(70, 28), dialogue(130, 36)
     assert not _balance_agent_dialogue([a, b], mask, cfg)
     assert a.font_size == 28 and b.font_size == 30
+    assert a._alignment == b._alignment == "left"
     a, b = dialogue(70, 28), dialogue(130, 36)
     a.agent_dialogue = False
     assert not _balance_agent_dialogue([a, b], mask, cfg)
     assert b.font_size == 36 and b._alignment == "left"
+    assert a._alignment == "center"
+    cfg.render.alignment = "center"
+    _balance_agent_dialogue([r], mask, cfg)
+    assert r._alignment == "center"
     cfg.render.alignment = "left"
     assert not _balance_agent_dialogue([r], mask, cfg)
 
