@@ -22,7 +22,7 @@ import math
 import os
 import tempfile
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -202,6 +202,21 @@ def load(image_path: str, attempts: Optional[int] = None) -> Optional[PageReview
 def open_flags(flags: Sequence) -> int:
     """The flags still to check: sidecar dicts or ``Flag``s the user has not marked dealt with."""
     return sum(1 for f in flags if not (f.get("resolved") if isinstance(f, dict) else getattr(f, "resolved", False)))
+
+
+def flag_fields(flags: Sequence) -> Dict[str, int]:
+    """The flag counts of a page's event: ``flags`` still to check, and ``resolved`` when the user marked
+    some dealt with."""
+    still = open_flags(flags)
+    return {"flags": still, **({"resolved": len(flags) - still} if len(flags) > still else {})}
+
+
+def flag_counts(sidecar_path: str) -> Tuple[int, int]:
+    """(all flags, the ones marked dealt with) in a page's sidecar. Raises when it cannot be read."""
+    with open(sidecar_path, "r", encoding="utf-8") as fh:
+        side = json.load(fh)
+    flags = [f for f in (side.get("review_flags") if isinstance(side, dict) else None) or [] if isinstance(f, dict)]
+    return len(flags), len(flags) - open_flags(flags)
 
 
 def set_resolved(review: PageReview, flag: Flag, resolved: bool) -> None:

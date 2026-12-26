@@ -6,6 +6,7 @@ from .log import *
 from .mangalens_detector import (
     BubbleDetection,
     BubbleDetectionResult,
+    BubbleMaskCache,
     MangaLensBubbleDetector,
     build_bubble_mask_from_mangalens_result,
     detect_bubbles_with_mangalens,

@@ -21,6 +21,7 @@ from .config import Colorizer, Config, Inpainter, Renderer, Translator
 from .server_paths import normalize_server_resource_path
 from .utils import (
     BASE_PATH,
+    BubbleMaskCache,
     Context,
     ModelWrapper,
     TextBlock,
@@ -2165,11 +2166,17 @@ class MangaTranslator:
             return
         if not self._should_prime_bubble_cache(config):
             return
-        try:
-            result = detect_bubbles_with_mangalens(image, return_annotated=False, verbose=False)
-            ctx.bubble_mask = build_bubble_mask_from_mangalens_result(result, image.shape[:2])
+
+        def detect(img: np.ndarray) -> np.ndarray:
+            result = detect_bubbles_with_mangalens(img, return_annotated=False, verbose=False)
             detected = len(result.detections) if result is not None else 0
             logger.info(f"Bubble mask prepared in image context: detections={detected}")
+            return build_bubble_mask_from_mangalens_result(result, img.shape[:2])
+
+        if getattr(self, '_bubble_masks', None) is None:
+            self._bubble_masks = BubbleMaskCache()
+        try:
+            ctx.bubble_mask = self._bubble_masks.get(image, detect)
         except Exception as exc:
             ctx.bubble_mask = np.zeros(image.shape[:2], dtype=np.uint8)
             logger.warning(f"Bubble mask preparation failed: {exc}")

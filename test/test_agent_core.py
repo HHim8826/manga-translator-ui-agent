@@ -589,7 +589,7 @@ def _dropped(pages, n=5, tokens=0):
     runner.settings = AgentSettings(keep_images_last_n_pages=n)
     runner.pages = [f"{i:03d}.png" for i in range(pages)]
     runner.session = SimpleNamespace(last_prompt_tokens=tokens)
-    runner.images_from = 0
+    runner.images_from, runner.history = 0, []
     seen = []
     for index in range(pages):
         runner.drop_images(index)

@@ -38,6 +38,7 @@ from .events import EventLog
 from .font_styles import styles_text
 from .page import PageDoc
 from .render_check import RenderCheck
+from .review import flag_fields
 from .settings import AgentSettings
 from .snap import snap_text
 from .store import AgentStore
@@ -453,14 +454,13 @@ class AgentRunner:
         left = len(self.pages) - index
         if left >= DROP_PAGES_LEFT or self.session.last_prompt_tokens >= self.settings.compact_threshold_tokens // 2:
             self.images_from = due
+            # out of the history itself: only the copies sent left them out, so a chapter in one
+            # conversation held every page's images in memory to its end (audit 2026-12-02)
+            self.history = [(page, strip_images(message, f"page {page + 1}") if page < due else message)
+                            for page, message in self.history]
 
     def request_messages(self, current_page: int) -> List[dict]:
-        out = list(self.preamble)
-        for page_index, message in self.history:
-            if page_index < self.images_from:
-                message = strip_images(message, f"page {page_index + 1}")
-            out.append(message)
-        return out
+        return [*self.preamble, *(message for _page, message in self.history)]
 
     def fresh_page(self) -> None:
         """Start the next page without the earlier pages' messages: the preamble again, with the memory as
@@ -918,10 +918,10 @@ class AgentRunner:
             self.session.finish_page()
             self.done_pages.append(doc.stem)
         outcome = {"page": doc.stem, "image": doc.image_path, "status": doc.status, "confidence": doc.confidence,
-                   "flags": len(doc.flags), "missing": doc.missing()}
+                   **flag_fields(doc.flags), "missing": doc.missing()}
         self.events.emit("page_done", page=doc.stem, status=doc.status, confidence=doc.confidence,
                          agent_confidence=doc.agent_confidence, check_score=doc.check_score,
-                         checks=len(doc.checks), flags=len(doc.flags), missing=doc.missing(),
+                         checks=len(doc.checks), **flag_fields(doc.flags), missing=doc.missing(),
                          memory=self.memory.counts(), image=doc.image_path, boxes=doc.boxes())
         return outcome
 
@@ -958,8 +958,8 @@ class AgentRunner:
                     self._keep_users_page(doc)
                     self._publish_editor_text(path)
                     outcome = {"page": stem, "image": path, "status": "edited", "confidence": None,
-                               "flags": len(doc.flags), "missing": []}
-                    self.events.emit("page_done", page=stem, status="edited", flags=len(doc.flags), missing=[],
+                               **flag_fields(doc.flags), "missing": []}
+                    self.events.emit("page_done", page=stem, status="edited", **flag_fields(doc.flags), missing=[],
                                      image=path, boxes=doc.boxes())
                     outcomes.append(outcome)
                     if self.on_page_done is not None:

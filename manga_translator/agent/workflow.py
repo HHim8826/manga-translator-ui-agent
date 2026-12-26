@@ -24,11 +24,15 @@ hand later (``redo.py``, ``run_agent_workflow(redo=True)``).
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import math
 import os
+import threading
+import time
 import uuid
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, Coroutine, Dict, List, Optional, Sequence, Tuple, Union
 
 from . import redo as redo_steps
 from .client import quota_resets
@@ -158,6 +162,28 @@ def editor_box_center(region: dict, editor_layout: bool = True) -> None:
     region["center"] = [cx + lx * cos_a - ly * sin_a, cy + lx * sin_a + ly * cos_a]
 
 
+_LOCAL_MODELS = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agent-local-model")
+"""One thread: two inferences of the inpaint review never run at the same time, as on the event loop."""
+
+
+async def _off_loop(work: Callable[[], Coroutine], stop: threading.Event) -> Any:
+    """Run the coroutine of ``work()``, whose inference never yields, on the local models' thread. On the
+    event loop each inference held up the translator, which works on the next page meanwhile: its reply
+    waited for the area being inpainted (audit 2026-12-02). When the task is cancelled ``stop`` is set and
+    the inference under way is waited for: the models are not unloaded, nor the next run started, under it."""
+    context = contextvars.copy_context()
+    future = asyncio.get_running_loop().run_in_executor(_LOCAL_MODELS, lambda: context.run(asyncio.run, work()))
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        stop.set()
+        if not future.done():
+            await asyncio.wait([future])
+        if not future.cancelled():
+            future.exception()  # seen: no "never retrieved" in the log
+        raise
+
+
 class PipelineInpaintBackend:
     """The translator's inpainting models and text detector, for the inpaint review."""
 
@@ -201,18 +227,31 @@ class PipelineInpaintBackend:
 
         cfg = self.config.inpainter
         key = Inpainter(method)
+        stop = threading.Event()
 
         async def block(crop, msk):
+            if stop.is_set():
+                raise asyncio.CancelledError("the inpaint review was stopped")
             self.translator._check_cancelled()
+            self._in_use("inpainting", key)
             return await dispatch_inpainting(key, crop, msk, cfg, cfg.inpainting_size, self.translator.device,
                                              self.translator.verbose)
 
-        result, _count = await inpaint_regions_per_block(image, mask.copy(), block)
+        result, _count = await _off_loop(lambda: inpaint_regions_per_block(image, mask.copy(), block), stop)
         return result
 
     async def text_map(self, image):
         from ..inpainting.quality_checks import detect_text_map
-        return await detect_text_map(image, self.config.detector, self.translator.device)
+
+        self._in_use("detection", self.config.detector.detector)
+        return await _off_loop(lambda: detect_text_map(image, self.config.detector, self.translator.device),
+                               threading.Event())
+
+    def _in_use(self, tool: str, model) -> None:
+        """For the unloading of idle models (``models_ttl``), which runs on the event loop: this one is not idle."""
+        used = getattr(self.translator, "_model_usage_timestamps", None)
+        if used is not None:
+            used[(tool, model)] = time.time()
 
     def save(self, image_path: str, image) -> str:
         """Writes the reviewed image; raises when it was not written (the translator returns None)."""
@@ -729,7 +768,6 @@ def _keep_outputs(translator, items: List[tuple], save_info: Optional[dict], log
     a copy of each goes to ``agent/backups`` first. Returns the pages whose output image could not be
     copied (key -> image path): they are not rendered, so the image is not overwritten."""
     import shutil
-    import time
 
     from ..utils.path_manager import get_work_dir
 
@@ -979,12 +1017,12 @@ async def _redo_chapter(pages: List[str], store: AgentStore, events: EventLog, c
                     "redo_none"
             elif guard is not None:
                 guard.page_finished(path)
-            from .review import open_flags
+            from .review import flag_fields
 
-            flags = open_flags([f for f in side.get("review_flags") or [] if isinstance(f, dict)])
-            outcomes.append({"page": stems[path], "image": path, "status": status, "flags": flags})
+            flags = flag_fields([f for f in side.get("review_flags") or [] if isinstance(f, dict)])
+            outcomes.append({"page": stems[path], "image": path, "status": status, **flags})
             if ended != "stopped":
-                events.emit("page_done", page=stems[path], status=status, flags=flags, image=path)
+                events.emit("page_done", page=stems[path], status=status, **flags, image=path)
         events.emit("run_end", pages=len(outcomes), total=len(pages), reason=ended,
                     done=sum(1 for o in outcomes if o["status"] in RENDERED), flagged=0,
                     totals={"requests": requests}, redo=True)

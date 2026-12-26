@@ -29,6 +29,7 @@ from .events import EventLog
 from .inpaint import FILL, Attempt, InpaintBackend, InpaintError, InpaintPage, Unit, decode_mask, encode_mask
 from . import json_guard
 from .page import PageDoc, Region
+from .review import flag_fields
 from .settings import AgentSettings
 from .store import AgentStore
 from .store import page_stem
@@ -718,7 +719,7 @@ class InpaintReviewer:
             inpainted = saved if isinstance(saved, str) and saved else find_inpainted_path(doc.image_path)
         self.events.emit("inpaint_done", page=stem, agent="inpaint", status=side.get("status") or "done",
                          units=len(page.units), retried=retried, filled=filled, flagged=flagged, score=score,
-                         confidence=confidence, flags=len(flags), steps=session.steps, usage=usage,
+                         confidence=confidence, **flag_fields(flags), steps=session.steps, usage=usage,
                          image=doc.image_path, inpainted=inpainted)
         return {"page": stem, "image": doc.image_path, "status": "reviewed", "units": len(page.units),
                 "finished": session.finished,

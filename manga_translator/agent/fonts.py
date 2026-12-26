@@ -788,8 +788,10 @@ class PipelineFontBackend:
         self._drafts: Dict[str, tuple] = {}
 
     def _image(self, image_path: str) -> tuple:
-        """(page image RGB, bubble mask) of one page at a time."""
-        if image_path not in self._images:
+        """(page image RGB, bubble mask) of one page at a time. Reading and detecting take a while: the
+        async callers run it on a thread first, so the requests of the other agents go on meanwhile."""
+        entry = self._images.get(image_path)
+        if entry is None:
             from PIL import Image
 
             from ..utils import Context
@@ -802,8 +804,9 @@ class PipelineFontBackend:
                 self.translator._prime_bubble_detection_cache(self.config, ctx)
             except Exception:
                 logger.warning("fonts: no bubble mask for the layout check", exc_info=True)
-            self._images = {image_path: (img, ctx.bubble_mask)}
-        return self._images[image_path]
+            entry = (img, ctx.bubble_mask)
+            self._images = {image_path: entry}
+        return entry
 
     def _page(self, image_path: str):
         if image_path not in self._pages:
@@ -831,7 +834,7 @@ class PipelineFontBackend:
             preload(image_path, None)
         if failed or regions is None:
             return None
-        img, bubble_mask = self._image(image_path)
+        img, bubble_mask = await asyncio.to_thread(self._image, image_path)
         # a payload from memory is read as the editor's (no replacements): the page's own flags instead
         self._drafts = {image_path: (bubble_mask, _flag(page_data.get("skip_font_scaling"), True),
                                      _flag(page_data.get("skip_text_replacements"), False))}
@@ -868,6 +871,8 @@ class PipelineFontBackend:
     async def ink(self, image_path: str, index: int, font: str) -> Optional[Ink]:
         from ..rendering import dispatch as dispatch_rendering
 
+        if image_path not in self._pages:
+            await asyncio.to_thread(self._image, image_path)
         regions, img, bubble_mask, skip_scaling, skip_replacements = self._page(image_path)
         if regions is None or not 0 <= index < len(regions):
             raise LayoutUnknown(f"region {index + 1} could not be loaded for rendering")

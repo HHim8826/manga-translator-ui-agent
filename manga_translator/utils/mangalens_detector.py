@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Optional, Sequence, Tuple, Union
 
 import cv2
 import numpy as np
@@ -867,6 +869,35 @@ def erode_bubble_mask(
         eroded[y:y + box_h, x:x + box_w] |= cv2.erode(
             component, kernel, borderType=cv2.BORDER_CONSTANT, borderValue=0)
     return eroded
+
+
+class BubbleMaskCache:
+    """The bubble masks of the pages a translator worked on, by the picture itself. A page goes through
+    several steps that each need its mask (detection, the AI Agent's size check of the drawn text, its font
+    check and final layout check, the render), and each ran the detector on the same picture again. Kept as
+    PNG, some 15 KB a page; the steps run on different threads, so ``get`` detects one page at a time."""
+
+    def __init__(self, size: int = 256):
+        self._size = size
+        self._masks: "OrderedDict[tuple, np.ndarray]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, image: np.ndarray, detect: Callable[[np.ndarray], np.ndarray]) -> np.ndarray:
+        """The mask of ``image``: a copy of its own for the caller. Nothing is kept when ``detect`` raises."""
+        digest = hashlib.blake2b(np.ascontiguousarray(image), digest_size=16).digest()
+        key = (digest, image.shape, image.dtype.str)
+        with self._lock:
+            packed = self._masks.get(key)
+            if packed is not None:
+                self._masks.move_to_end(key)
+                return cv2.imdecode(packed, cv2.IMREAD_UNCHANGED)
+            mask = detect(image)
+            ok, packed = cv2.imencode(".png", mask, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+            if ok:
+                self._masks[key] = packed
+                while len(self._masks) > self._size:
+                    self._masks.popitem(last=False)
+            return mask
 
 
 def detect_bubbles_with_mangalens(

@@ -37,6 +37,7 @@ from qfluentwidgets import (
 )
 
 from manga_translator.agent import events as agent_events
+from manga_translator.agent import review as agent_review
 
 from ui.status_colors import ERROR, MUTED, WARN, follow_theme
 from ui.status_colors import paint as paint_status
@@ -209,6 +210,8 @@ class AgentsPage(QWidget):
         self._live_batch: Optional[str] = None
         self._last_output = ""
         self._last_log_dir = ""
+        self._flag_counts: Dict[str, tuple] = {}
+        """Sidecar -> ((mtime, size), (its flags, the ones marked as checked)), as last read."""
         self._build()
         follow_theme(self, self.timeline, self.page_list)  # the status colors of both themes
         self.preview.label_for = self._label
@@ -728,7 +731,7 @@ class AgentsPage(QWidget):
             if flagged:
                 self._paint(row, WARN)
             self._set_page(page, state=event.get("status") or "done", flags=event.get("flags"),
-                           confidence=event.get("confidence"))
+                           confidence=event.get("confidence"), resolved=event.get("resolved"))
             if not self._translating and not self._rendering:
                 self.preview.follow(page)
             self._show_finished_if_idle()
@@ -939,7 +942,7 @@ class AgentsPage(QWidget):
             if page in self._pages:
                 self._pages[page]["translated"] = event.get("status", "done") == "done"
             self._set_page(page, state=event.get("status") or "done", flags=event.get("flags"),
-                           confidence=event.get("confidence"))
+                           confidence=event.get("confidence"), resolved=event.get("resolved"))
             self._update_memory(event.get("memory"))
         elif kind == "run_end":
             totals = event.get("totals") or {}
@@ -979,7 +982,7 @@ class AgentsPage(QWidget):
 
     def _finished_status(self) -> str:
         """Pages done by the translator, flags as the page list counts them (every agent's), requests."""
-        flagged = sum(int(info.get("flags") or 0) for info in self._pages.values())
+        flagged = sum(self._open_flags(info) for info in self._pages.values())
         if self._finished is not None:
             done, pages = self._finished["done"], self._finished["pages"]
         else:  # stopped before a translator finished
@@ -1043,6 +1046,7 @@ class AgentsPage(QWidget):
         finally:
             self._replaying = False
             self.timeline.setUpdatesEnabled(True)
+        self._read_resolved()
         self._refresh_metrics()
         if follow or self._replay_reset:
             self.timeline.scrollToBottom()
@@ -1218,7 +1222,44 @@ class AgentsPage(QWidget):
         for info in self._pages.values():
             info.pop("proof_unsaved", None)
 
-    def _set_page(self, page: str, state: str, flags=None, confidence=None) -> None:
+    # --- flags marked as checked in the editor ---------------------------------------
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._read_resolved()  # back from the editor
+
+    @staticmethod
+    def _open_flags(info: dict) -> int:
+        """A page's flags still to check: the run's, less the ones the user marked as checked."""
+        return max(0, int(info.get("flags") or 0) - int(info.get("resolved") or 0))
+
+    def _read_resolved(self) -> None:
+        """Count out the flags the user marked as checked in the editor's AI Agent tab: only the tab's
+        title went down, the page list and the finished line kept the count of the run (audit
+        2026-12-02). The marks are in the pages' sidecars; one whose number of flags is not the one shown
+        here is from another run (an old log is open), so it says nothing about this one."""
+        shown = self._finished_status()
+        changed = False
+        for key, info in self._pages.items():
+            image = self.preview.pages.get(key, {}).get("image")
+            if not info.get("flags") or not image:
+                continue
+            try:
+                path = agent_review.sidecar_file(image)
+                stat = os.stat(path)
+                stamp = (stat.st_mtime_ns, stat.st_size)
+                if self._flag_counts.get(path, (None,))[0] != stamp:
+                    self._flag_counts[path] = (stamp, agent_review.flag_counts(path))
+            except (OSError, ValueError):  # gone, or being written: the count stays
+                continue
+            total, resolved = self._flag_counts[path][1]
+            if total == info["flags"] - int(info.get("proof_unsaved") or 0) and resolved != info.get("resolved", 0):
+                info["resolved"] = resolved
+                self._update_item(key)
+                changed = True
+        if changed and self.status_label.text() == shown:
+            self.status_label.setText(self._finished_status())
+
+    def _set_page(self, page: str, state: str, flags=None, confidence=None, resolved=None) -> None:
         if not page:
             return
         added = page not in self._pages
@@ -1233,7 +1274,8 @@ class AgentsPage(QWidget):
         if flags is not None:
             # the count of the page's sidecar: a proofreading that runs beside the inpaint review saves its
             # flags when it ends, and the count went down meanwhile (review 2026-11-28 B19)
-            info["flags"] = int(flags) + int(info.get("proof_unsaved") or 0)
+            info["resolved"] = int(resolved or 0)
+            info["flags"] = int(flags) + info["resolved"] + int(info.get("proof_unsaved") or 0)
         if confidence is not None:
             info["confidence"] = float(confidence)
         if added:
@@ -1395,8 +1437,9 @@ class AgentsPage(QWidget):
         state = self._t(PAGE_STATE_KEYS.get(info.get("state", "waiting"), "Agent Page Waiting"))
         text = str(info.get("stem") or key)
         compact = self._mode in ("narrow", "stacked")
-        if info.get("flags") and compact:
-            text += f" · ! {info['flags']}"
+        flags = self._open_flags(info)
+        if flags and compact:
+            text += f" · ! {flags}"
         if self._steps(info):
             text += " · " + self._t("Agents Pending")
         text += " · " + state
@@ -1404,8 +1447,8 @@ class AgentsPage(QWidget):
             text += " · " + self._t(info["visual"])
         if info.get("confidence") is not None:
             text += " · " + self._t("Agents Page Confidence", percent=round(info["confidence"] * 100))
-        if info.get("flags") and not compact:
-            text += " · " + self._t("Agents Flag Count", count=info["flags"])
+        if flags and not compact:
+            text += " · " + self._t("Agents Flag Count", count=flags)
         return text
 
     def _update_item(self, key: str) -> None:
