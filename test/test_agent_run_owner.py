@@ -67,7 +67,9 @@ def test_a_run_that_holds_the_lock_still_keeps_the_chapter(tmp_path):
         guard.finish()
 
 
-def test_a_file_cut_short_is_read_as_empty_and_kept(tmp_path, caplog):
+def test_a_file_cut_short_is_read_as_empty_and_kept(tmp_path, caplog, monkeypatch):
+    # the web module, imported by another test file, turns this off, and caplog then sees nothing
+    monkeypatch.setattr(logging.getLogger("manga_translator"), "propagate", True)
     path = tmp_path / "glossary.json"
     path.write_text('[{"source": "ドダド', encoding="utf-8")
     with caplog.at_level(logging.WARNING, logger="manga_translator.agent"):
