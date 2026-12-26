@@ -255,6 +255,10 @@ class MainView(QObject):
                 )
             if hasattr(self, "about_open_release_button"):
                 self.about_open_release_button.setVisible(True)
+            if self._update_check_auto and (info.local_branch or info.local_commits > 0):
+                # a version of its own (a fork) is always behind origin, and the dialog, which cannot
+                # update it anyway, came up at every start: only the About page says so
+                return
             self._show_update_dialog(info)
         else:
             self._set_about_update_status(

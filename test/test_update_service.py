@@ -233,6 +233,29 @@ def test_the_desktop_does_not_offer_an_update_that_takes_the_programs_branch(mon
     assert started == [] and statuses == ["Update Keeps Local Work Status"]
 
 
+def test_a_version_of_its_own_is_not_told_to_update_at_every_start():
+    from ui.main_page.view import MainView
+
+    def shown(auto, **fields):
+        info = UpdateInfo("3.0.4", "3.0.4", "", "", "", commits_behind=90, update_branch="main", **fields)
+        statuses, dialogs = [], []
+        view = type("View", (), {"_update_check_in_progress": False, "app_version": "3.0.4", "_update_branch": "main",
+                                 "_refresh_about_page_texts": lambda self: None,
+                                 "_set_about_update_status": lambda self, key, **kw: statuses.append(key),
+                                 "_show_update_dialog": lambda self, got: dialogs.append(got),
+                                 "update_checker": type("C", (), {"check": lambda self, *a, **kw: None})()})()
+        MainView.check_for_updates(view, auto)
+        MainView._on_update_check_finished(view, info)
+        assert statuses[-1] == "Commit Update Available Status"  # the About page always says it
+        return bool(dialogs)
+
+    assert not shown(True, local_branch="local/main", local_commits=200)
+    assert not shown(True, local_commits=3)
+    assert shown(False, local_branch="local/main", local_commits=200)  # "Check for Updates" was clicked
+    assert shown(True)  # an ordinary install is told as before
+    assert shown(True, local_changes=("dict/pre_dict.txt",))  # it can update once the file is copied
+
+
 def test_the_launcher_does_not_take_the_programs_branch_without_a_typed_yes(monkeypatch):
     work = git_update_helpers.LocalWork("local/main", 97, "main")
     monkeypatch.setattr(maintenance_launch, "local_work", lambda _root, _branch, **_kw: work)
